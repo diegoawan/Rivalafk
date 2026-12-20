@@ -1,6 +1,5 @@
 -- ═══════════════════════════════════════════════════════════════
---   RIVALS FFA AUTO-KILL  |  Rayfield UI  |  v14
---   Spring-damper aim + smarter movement + robust sniper
+--   RIVALS FFA AUTO-KILL  |  Rayfield UI  |  v15
 -- ═══════════════════════════════════════════════════════════════
 
 local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
@@ -63,13 +62,15 @@ local KeyboardModule = require(PlayerModule:WaitForChild("ControlModule"):WaitFo
 -- ═══ STATE ═══
 local STATE = {
     enabled = false,
-    -- AIM (spring-damper — natural turn+track)
-    aimStiffness    = 100.0,      -- spring stiffness (higher = faster flick)
-    aimDamping      = 20.0,       -- damping (critical = 2*sqrt(stiffness))
-    maxAimVel       = 3.0,        -- rad/s cap (3.0 = ~172°/s = natural flick)
+    -- AIM (spring-damper, faster tuning)
+    aimStiffness    = 180.0,
+    aimDamping      = 27.0,       -- critical for stiffness 180 is 26.8
+    maxAimVel       = 3.5,
     positionSmooth  = 30.0,
     velocitySmooth  = 20.0,
+    velocitySamples = 5,          -- frames to average velocity
     predictiveLead  = 0.08,
+    jumpLeadScale   = 0.6,        -- reduce lead during jumps
     settleTime      = 0.10,
     reactionDelay   = 0.18,
     autoAim         = true,
@@ -80,6 +81,9 @@ local STATE = {
     crosshairTol    = 2.5,
     -- SNIPER
     sniperScopeMode = true,
+    -- ALWAYS SCOPE / CAMERA
+    alwaysScope     = false,
+    thirdPerson     = false,
     -- CAMERA FOLLOW
     followMovement  = true,
     moveCamSpeed    = 3.0,
@@ -106,7 +110,7 @@ local STATE = {
     variableSpeed   = true,
     chaseFactor     = 1.0,
     chaseRange      = 0.85,
-    -- ORB COLLECT
+    -- ORB COLLECT (smart)
     autoCollectHeal = true,
     autoCollectAmmo = true,
     healPickupThreshold = 0.75,
@@ -126,7 +130,7 @@ local STATE = {
     -- STATUS
     status = {focus="-", dist=0, shots=0, kills=0, mode="-",
               reloading=false, move="-", sprint=false, cam="-", orbs=0,
-              cross="-", scope="-", aim="-"},
+              cross="-", scope="-", aim="-", orbReason="-" },
 }
 
 local scanCount, scanHits = 0, 0
@@ -145,7 +149,7 @@ local WEAPONS = {
     ["Flamethrower"]   = {min=3, max=16, hold=true, shootInterval=0.05},
     ["Shotgun"]        = {min=2, max=16, shootInterval=0.25},
     ["Paintball Gun"]  = {min=10, max=40, shootInterval=0.08},
-    ["Sniper"]         = {min=45, max=220, alwaysAim=true, scopeTime=1.75, shootInterval=0.8},
+    ["Sniper"]         = {min=45, max=220, alwaysAim=true, scopeTime=1.5, shootInterval=0.8},
     ["Wildcat"]        = {min=10, max=50, mostlyAim=true, shootInterval=0.08},
     ["Spray"]          = {min=8, max=40, shootInterval=0.05},
     ["Bow"]            = {min=25, max=140, lead=2.2, shootInterval=0.8},
@@ -166,6 +170,21 @@ local function weaponStyle(item)
     end
     return "semi"
 end
+
+-- ═══ CAMERA MODE ═══
+local function applyCameraMode()
+    if not LP then return end
+    if STATE.thirdPerson then
+        LP.CameraMode = Enum.CameraMode.Classic
+        LP.CameraMaxZoomDistance = 12
+        LP.CameraMinZoomDistance = 8
+    else
+        LP.CameraMode = Enum.CameraMode.Classic
+        LP.CameraMaxZoomDistance = 0.5
+        LP.CameraMinZoomDistance = 0.5
+    end
+end
+pcall(applyCameraMode)
 
 -- ═══ MOVEMENT ═══
 local XZ = Vector3.new(1, 0, 1)
@@ -283,7 +302,6 @@ local function trySlide()
     return true
 end
 
--- ═══ JUMP / BHOP (cooldowns fixed) ═══
 local lastJumpAt = 0
 local function tryJump()
     if os.clock() - lastJumpAt < 1.5 then return false end
@@ -299,8 +317,8 @@ end
 local lastBhopAt = 0
 local function tryBhop()
     if not STATE.autoBhop then return false end
-    if os.clock() - lastBhopAt < 2.0 then return false end   -- 2s cooldown
-    if math.random() > 0.7 then return false end              -- 30% skip for natural feel
+    if os.clock() - lastBhopAt < 2.0 then return false end
+    if math.random() > 0.7 then return false end
     local hum = getHumanoid()
     if hum and hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Running then
         pcall(function() hum.Jump = true end)
@@ -406,26 +424,35 @@ local function crosshairOnTarget(camPos, lookVec, targetModel, targetRoot, maxDi
     return false, "none"
 end
 
--- ═══ STICKY AIM HEIGHT ═══
+-- ═══ STICKY AIM HEIGHT (immediate switch if occluded + clear alternative) ═══
 local function ensureAimHeight(target, camPos)
     if target.aimHeight then
         local pt = target.root.Position + Vector3.new(0, target.aimHeight, 0)
         setFilter(target.model)
         local hit = workspace:Raycast(camPos, pt - camPos, rayParams)
-        if hit and (hit.Position - pt).Magnitude > 1.5 then
-            target.occludedFrames = (target.occludedFrames or 0) + 1
-            if target.occludedFrames > 8 then
-                target.aimHeight = nil; target.occludedFrames = 0
+        if not hit or (hit.Position - pt).Magnitude < 1.5 then
+            return target.aimHeight
+        end
+        -- Cached height occluded — immediately try alternatives
+        for _, h in ipairs({1.2, 1.9, 0.6, -0.8}) do
+            if h ~= target.aimHeight then
+                local pt2 = target.root.Position + Vector3.new(0, h, 0)
+                setFilter(target.model)
+                local hit2 = workspace:Raycast(camPos, pt2 - camPos, rayParams)
+                if not hit2 or (hit2.Position - pt2).Magnitude < 1.5 then
+                    target.aimHeight = h
+                    return h
+                end
             end
-        else target.occludedFrames = 0 end
-        if target.aimHeight then return target.aimHeight end
+        end
+        return target.aimHeight
     end
     for _, h in ipairs({1.2, 1.9, 0.6, -0.8}) do
         local pt = target.root.Position + Vector3.new(0, h, 0)
         setFilter(target.model)
         local hit = workspace:Raycast(camPos, pt - camPos, rayParams)
         if not hit or (hit.Position - pt).Magnitude < 1.5 then
-            target.aimHeight = h; target.occludedFrames = 0
+            target.aimHeight = h
             return h
         end
     end
@@ -450,6 +477,28 @@ local function findNearestOrb(myPos, kind)
         end
     end
     return best, bestDist
+end
+
+-- ═══ SMART AMMO CHECK ═══
+local function getAmmo(item)
+    if not item then return nil end
+    local ok, a = pcall(item.Get, item, "Ammo"); return ok and a or nil
+end
+
+local function needsAmmo(f)
+    if not f or not f.Items then return false end
+    if reloading then return false end  -- reload in progress
+    -- Check if ANY weapon with ammo capacity is currently at 0
+    for i = 1, 4 do
+        local it = f.Items[i]
+        if it and it.Info and it.Info.MaxAmmo then
+            local ammo = getAmmo(it)
+            if ammo and ammo <= 0 then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 -- ═══ TARGET FOCUS ═══
@@ -531,7 +580,7 @@ local function scanMoveTarget(myPos)
     return best
 end
 
--- ═══ SPRING-DAMPER AIM (natural turn + track) ═══
+-- ═══ SPRING-DAMPER AIM ═══
 local aimInConeSince, targetAcquiredAt = 0, 0
 local aimVelYaw, aimVelPitch = 0, 0
 
@@ -553,13 +602,11 @@ local function aimAt(targetYaw, targetPitch, dt)
         return angleErr
     end
 
-    -- Spring-damper: acceleration = stiffness * error - damping * velocity
     local aYaw = STATE.aimStiffness * dYaw - STATE.aimDamping * aimVelYaw
     local aPitch = STATE.aimStiffness * dPitch - STATE.aimDamping * aimVelPitch
     aimVelYaw = aimVelYaw + aYaw * dt
     aimVelPitch = aimVelPitch + aPitch * dt
 
-    -- Velocity cap for natural flick speed
     local speed = math.sqrt(aimVelYaw * aimVelYaw + aimVelPitch * aimVelPitch)
     if STATE.maxAimVel > 0 and speed > STATE.maxAimVel then
         local s = STATE.maxAimVel / speed
@@ -612,12 +659,10 @@ local strafeSign, lastStrafeFlip, nextStrafeFlipAt, strafeIntensity = 1, 0, 3.0,
 local shotCounter, killCounter = 0, 0
 local reloading, reloadStartAt = false, 0
 local lastPos, lastPosAt, lastMoveDir, lastCombatAimed = nil, 0, nil, false
-local camFollowDir = nil    -- pure chase direction (no strafe)
+local camFollowDir = nil
 local fireGraceUntil = 0
--- Sniper state machine
-local sniperState = "idle"   -- idle | scoping | ready
+local sniperState = "idle"
 local sniperScopeStart = 0
--- Movement smoothing
 local smoothMoveDir = nil
 local pausedUntil = 0
 local nextPauseAt = 0
@@ -639,10 +684,6 @@ local function switchTo(slot, force)
     sniperState = "idle"
     gameCall(Mechanics.LocalFighter.EquipItem, Mechanics.LocalFighter, slot)
     return true
-end
-local function getAmmo(item)
-    if not item then return nil end
-    local ok, a = pcall(item.Get, item, "Ammo"); return ok and a or nil
 end
 
 local function combatStep(dt, now)
@@ -687,7 +728,6 @@ local function combatStep(dt, now)
     local camPos = workspace.CurrentCamera.CFrame.Position
     local prof = weaponProfile(item)
 
-    -- LOS — never aim through walls
     local vis = freshLineOfSight(camPos, target.model, target.root)
     if not vis then
         stopFiring(); setAiming(false); aimInConeSince = 0
@@ -701,16 +741,30 @@ local function combatStep(dt, now)
     end
     target.lastSeen = now
 
-    -- Smooth target position
+    -- Multi-frame velocity sampling (smoother prediction)
     local rawAimPos = target.root.Position + Vector3.new(0, aimHeight, 0)
     local instVel = target.root.AssemblyLinearVelocity * XZ
-    if not target.smoothVel then target.smoothVel = instVel
-    else
-        target.smoothVel = target.smoothVel:Lerp(instVel, 1 - math.exp(-STATE.velocitySmooth * dt))
+    if not target.velSamples then target.velSamples = {} end
+    table.insert(target.velSamples, instVel)
+    while #target.velSamples > STATE.velocitySamples do table.remove(target.velSamples, 1) end
+    local avgVel = Vector3.zero
+    for _, v in ipairs(target.velSamples) do avgVel = avgVel + v end
+    avgVel = avgVel / #target.velSamples
+    target.smoothVel = avgVel
+
+    -- Jump detection for lead adjustment
+    local isJumping = false
+    local tHum = target.root.Parent and target.root.Parent:FindFirstChildOfClass("Humanoid")
+    if tHum then
+        local st = tHum:GetState()
+        isJumping = (st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall)
     end
-    local velLead = target.smoothVel * STATE.predictiveLead
+    local leadScale = isJumping and STATE.jumpLeadScale or 1.0
+
+    local velLead = target.smoothVel * STATE.predictiveLead * leadScale
     local projLead = target.smoothVel * math.clamp(target.dist / 900 * (prof.lead or 0), 0, 0.6)
     local predicted = rawAimPos + velLead + projLead
+
     if not target.smoothAimPos then target.smoothAimPos = predicted
     else
         target.smoothAimPos = target.smoothAimPos:Lerp(predicted, 1 - math.exp(-STATE.positionSmooth * dt))
@@ -729,42 +783,51 @@ local function combatStep(dt, now)
     local idealYaw = math.atan2(-dir.X, -dir.Z)
     local idealPitch = math.asin(math.clamp(dir.Y, -1, 1))
 
-    -- Aim (spring-damper)
     local angleErr = aimAt(idealYaw, idealPitch, dt)
     lastCombatAimed = true
     STATE.status.aim = angleErr and (angleErr > 0.4 and "turn" or "track") or "-"
 
-    -- ═══ SNIPER STATE MACHINE ═══
+    -- ═══ SNIPER SCOPE / ALWAYS SCOPE ═══
     local isSniper = item.Name == "Sniper" and STATE.sniperScopeMode
     local sniperReady = false
     if isSniper then
-        if sniperState == "idle" then
-            setAiming(true)
-            sniperState = "scoping"
-            sniperScopeStart = now
-        elseif sniperState == "scoping" then
-            local scopeTime = prof.scopeTime or 1.75
-            if now - sniperScopeStart >= scopeTime then
-                sniperState = "ready"
-            end
-        end
-        sniperReady = (sniperState == "ready")
-        if sniperState == "scoping" then
-            local scopeTime = prof.scopeTime or 1.75
-            STATE.status.scope = string.format("scoping %.1fs", math.max(0, scopeTime - (now - sniperScopeStart)))
-        elseif sniperState == "ready" then
-            STATE.status.scope = "ready"
-        else
-            STATE.status.scope = "idle"
-        end
-    else
-        if sniperState ~= "idle" then
+        if reloading then
             setAiming(false)
             sniperState = "idle"
+            STATE.status.scope = "reload"
+        else
+            if sniperState == "idle" then
+                setAiming(true)
+                sniperState = "scoping"
+                sniperScopeStart = now
+            elseif sniperState == "scoping" then
+                local scopeTime = prof.scopeTime or 1.5
+                if now - sniperScopeStart >= scopeTime then
+                    sniperState = "ready"
+                end
+            end
+            sniperReady = (sniperState == "ready")
+            if sniperState == "scoping" then
+                local scopeTime = prof.scopeTime or 1.5
+                STATE.status.scope = string.format("scoping %.1fs", math.max(0, scopeTime - (now - sniperScopeStart)))
+            elseif sniperState == "ready" then
+                STATE.status.scope = "ready"
+            else
+                STATE.status.scope = "idle"
+            end
         end
+    else
+        if sniperState ~= "idle" then setAiming(false); sniperState = "idle" end
         sniperReady = true
         STATE.status.scope = "-"
-        if not reloading then setAiming(prof.alwaysAim or target.dist >= 28) else setAiming(false) end
+        if STATE.alwaysScope and not reloading then
+            setAiming(true)
+            STATE.status.scope = "always"
+        elseif not reloading then
+            setAiming(prof.alwaysAim or target.dist >= 28)
+        else
+            setAiming(false)
+        end
     end
 
     -- ═══ FIRE GATE ═══
@@ -812,7 +875,6 @@ local function combatStep(dt, now)
             if firingHeld then stopFiring() end
         end
     elseif style == "semi" then
-        -- For sniper, scope time IS the settle time — skip settle check
         local effectiveSettle = isSniper and sniperState == "ready" and true or settleOk
         if baseCanFire and onTarget and effectiveSettle and now >= lastShotAt + shootInterval then
             lastShotAt = now; shotCounter = shotCounter + 1
@@ -821,7 +883,6 @@ local function combatStep(dt, now)
                 if STATE.enabled then gameCall(Mechanics.EquippedItemInput, Mechanics, "FinishShooting") end
             end)
             if isSniper then
-                -- Force re-scope after shot
                 sniperState = "idle"
                 setAiming(false)
             end
@@ -952,26 +1013,45 @@ conn = RunService.RenderStepped:Connect(function(dt)
     if hum.Health < lastHealth - 1 then nextScanAt = 0 end
     lastHealth = hum.Health
 
-    -- ORB SCAN
+    -- ═══ SMART ORB SCAN ═══
     if STATE.autoCollectHeal or STATE.autoCollectAmmo then
         if now >= nextOrbScan then
             nextOrbScan = now + STATE.orbScanInterval
             local myPos = root.Position
             local hpFrac = hum.Health / math.max(hum.MaxHealth, 1)
+            local orbReason = "-"
+
+            -- Priority: heal if HP low
             if STATE.autoCollectHeal and hpFrac < STATE.healPickupThreshold then
                 local orb = findNearestOrb(myPos, "health")
-                if orb then currentOrb = orb end
-            elseif STATE.autoCollectAmmo then
-                local orb = findNearestOrb(myPos, "ammo")
-                if orb then currentOrb = orb end
+                if orb then
+                    currentOrb = orb
+                    orbReason = string.format("hp %.0f%%", hpFrac * 100)
+                end
             end
+
+            -- Ammo if any weapon is empty (only when not already getting heal)
+            if not currentOrb and STATE.autoCollectAmmo and needsAmmo(f) then
+                local orb = findNearestOrb(myPos, "ammo")
+                if orb then
+                    currentOrb = orb
+                    orbReason = "ammo=0"
+                end
+            end
+
+            -- Clear orb if gone or too far
             if currentOrb and (not currentOrb.Parent or (currentOrb.Position - myPos).Magnitude > 80) then
                 currentOrb = nil
+                orbReason = "-"
             end
+            STATE.status.orbReason = orbReason
         end
-    else currentOrb = nil end
+    else
+        currentOrb = nil
+        STATE.status.orbReason = "-"
+    end
 
-    -- TARGET SCAN
+    -- ═══ TARGET SCAN ═══
     if now >= nextScanAt then
         nextScanAt = now + STATE.scanInterval
         local camPos = workspace.CurrentCamera.CFrame.Position
@@ -1014,7 +1094,7 @@ conn = RunService.RenderStepped:Connect(function(dt)
         moveTarget = scanMoveTarget(myPos)
     end
 
-    -- STUCK
+    -- ═══ STUCK ═══
     if now - lastPosAt > 0.6 then
         if lastPos and ownsKeys then
             if (root.Position - lastPos).Magnitude < 0.7 then
@@ -1026,7 +1106,7 @@ conn = RunService.RenderStepped:Connect(function(dt)
         lastPos, lastPosAt = root.Position, now
     end
 
-    -- MOVEMENT
+    -- ═══ MOVEMENT ═══
     local goalPos, label, shouldSprint = nil, "none", false
     camFollowDir = nil
     local pureGoalDir = nil
@@ -1049,7 +1129,6 @@ conn = RunService.RenderStepped:Connect(function(dt)
             local toGoal = flat.Unit
             pureGoalDir = toGoal
 
-            -- Longer strafe flip intervals (2.5-5s)
             if now - lastStrafeFlip > nextStrafeFlipAt then
                 strafeSign = -strafeSign
                 lastStrafeFlip = now
@@ -1086,18 +1165,13 @@ conn = RunService.RenderStepped:Connect(function(dt)
                 end
             end
 
-            -- Bhop: only when chasing (not combat strafe)
             if STATE.autoBhop and shouldSprint and dist > 25 then tryBhop() end
-
-            -- Slide into range
             if STATE.autoSlide and shouldSprint and dist > 25 and dist < 60 then
                 if os.clock() - lastSlideAt > 2.5 then trySlide() end
             end
             if STATE.autoSlideStrafe and slideActive then
                 desiredMove = perp; label = "slide-strafe"
             end
-
-            -- Jump peek: only if target >6 studs above + 2.5s cooldown
             if STATE.autoJumpPeek and focusedTarget and focusedTarget.root
                and (now - lastJumpPeekAt) > 2.5
                and (focusedTarget.root.Position.Y - root.Position.Y) > 6 then
@@ -1135,7 +1209,6 @@ conn = RunService.RenderStepped:Connect(function(dt)
                 smoothMoveDir = nil
             end
 
-            -- ═══ CAMERA FOLLOW DIR: pure chase direction only (no strafe diagonal) ═══
             if (label == "chase" or label == "orb") and pureGoalDir then
                 camFollowDir = pureGoalDir
             end
@@ -1152,10 +1225,10 @@ conn = RunService.RenderStepped:Connect(function(dt)
 
     setSprint(shouldSprint)
 
-    -- COMBAT
+    -- ═══ COMBAT ═══
     combatStep(dt, now)
 
-    -- CAMERA FOLLOW (pure chase direction only)
+    -- ═══ CAMERA FOLLOW ═══
     local camMode = "-"
     if not lastCombatAimed then
         if STATE.followMovement and camFollowDir then
@@ -1172,7 +1245,7 @@ conn = RunService.RenderStepped:Connect(function(dt)
     STATE.status.orbs = orbCollected
 end)
 
--- ORB TOUCH PICKUP
+-- ═══ ORB TOUCH PICKUP ═══
 task.spawn(function()
     while true do
         task.wait(0.1)
@@ -1186,15 +1259,21 @@ task.spawn(function()
                             local n = model.Name
                             local isHealth = n == "Health"
                             local isAmmo = n == "Ammo" or n == "AmmoBalanced"
-                            if (isHealth and STATE.autoCollectHeal) or (isAmmo and STATE.autoCollectAmmo) then
-                                if (d.Position - root.Position).Magnitude < 8 then
-                                    if typeof(firetouchinterest) == "function" then
-                                        pcall(firetouchinterest, root, d, 0)
-                                        task.wait()
-                                        pcall(firetouchinterest, root, d, 1)
-                                    end
-                                    orbCollected = orbCollected + 1
+                            local shouldPick = false
+                            if isHealth and STATE.autoCollectHeal then
+                                local hpFrac = hum.Health / math.max(hum.MaxHealth, 1)
+                                if hpFrac < STATE.healPickupThreshold then shouldPick = true end
+                            elseif isAmmo and STATE.autoCollectAmmo then
+                                local f = Mechanics.LocalFighter
+                                if f and needsAmmo(f) then shouldPick = true end
+                            end
+                            if shouldPick and (d.Position - root.Position).Magnitude < 8 then
+                                if typeof(firetouchinterest) == "function" then
+                                    pcall(firetouchinterest, root, d, 0)
+                                    task.wait()
+                                    pcall(firetouchinterest, root, d, 1)
                                 end
+                                orbCollected = orbCollected + 1
                             end
                         end
                     end
@@ -1208,15 +1287,15 @@ end)
 local Window = Rayfield:CreateWindow({
     Name = "Rivals • FFA Auto-Kill",
     LoadingTitle = "Rivals FFA Automation",
-    LoadingSubtitle = "v14",
+    LoadingSubtitle = "v15",
     ConfigurationSaving = {Enabled = false},
     KeySystem = false,
 })
 
 local function applyLegit(on)
-    STATE.aimStiffness = on and 100.0 or 250.0
-    STATE.aimDamping = on and 20.0 or 30.0
-    STATE.maxAimVel = on and 3.0 or 12.0
+    STATE.aimStiffness = on and 180.0 or 400.0
+    STATE.aimDamping = on and 27.0 or 40.0
+    STATE.maxAimVel = on and 3.5 or 12.0
     STATE.settleTime = on and 0.10 or 0.0
     STATE.reactionDelay = on and 0.18 or 0.0
     STATE.predictiveLead = on and 0.08 or 0.0
@@ -1229,16 +1308,36 @@ MainTab:CreateToggle({Name="Enable FFA Auto-Kill", CurrentValue=false, Flag="FFA
 MainTab:CreateToggle({Name="Legit Mode", CurrentValue=true, Flag="LegitMode",
     Callback=function(v) applyLegit(v) end})
 
+MainTab:CreateSection("Camera")
+MainTab:CreateToggle({
+    Name="Always Scope (ADS)",
+    Info="Hold ADS on all weapons when in combat (reload still cancels)",
+    CurrentValue=false, Flag="AlwaysScope",
+    Callback=function(v) STATE.alwaysScope=v end})
+MainTab:CreateToggle({
+    Name="Third Person Camera",
+    Info="Switch to 3rd person view (12 studs distance)",
+    CurrentValue=false, Flag="ThirdPerson",
+    Callback=function(v) STATE.thirdPerson=v; pcall(applyCameraMode) end})
+
 MainTab:CreateSection("Auto Respawn")
 MainTab:CreateToggle({Name="Auto Respawn", CurrentValue=true, Flag="AutoRespawn",
     Callback=function(v) STATE.autoRespawn=v end})
 
-MainTab:CreateSection("Orb Collection")
-MainTab:CreateToggle({Name="Auto Collect Heal Orbs", CurrentValue=true, Flag="AutoHeal",
+MainTab:CreateSection("Smart Orb Collection")
+MainTab:CreateToggle({
+    Name="Auto Collect Heal Orbs",
+    Info="ONLY when HP < threshold",
+    CurrentValue=true, Flag="AutoHeal",
     Callback=function(v) STATE.autoCollectHeal=v end})
-MainTab:CreateToggle({Name="Auto Collect Ammo Orbs", CurrentValue=true, Flag="AutoAmmo",
+MainTab:CreateToggle({
+    Name="Auto Collect Ammo Orbs",
+    Info="ONLY when any weapon ammo is 0",
+    CurrentValue=true, Flag="AutoAmmo",
     Callback=function(v) STATE.autoCollectAmmo=v end})
-MainTab:CreateSlider({Name="Heal Pickup Threshold", Range={0.1,1.0}, Increment=0.05,
+MainTab:CreateSlider({Name="Heal Pickup Threshold",
+    Info="Collect heal orb when HP below this %",
+    Range={0.1,1.0}, Increment=0.05,
     CurrentValue=0.75, Flag="HealThreshold",
     Callback=function(v) STATE.healPickupThreshold=v end})
 
@@ -1277,15 +1376,11 @@ MainTab:CreateToggle({Name="Auto Jump", CurrentValue=true, Flag="AutoJump",
     Callback=function(v) STATE.autoJump=v end})
 MainTab:CreateToggle({Name="Stuck Jump", CurrentValue=true, Flag="StuckJump",
     Callback=function(v) STATE.stuckJump=v end})
-MainTab:CreateToggle({Name="Bunny Hop",
-    Info="2s cooldown + 30% skip chance (looks human)",
-    CurrentValue=true, Flag="AutoBhop",
+MainTab:CreateToggle({Name="Bunny Hop", CurrentValue=true, Flag="AutoBhop",
     Callback=function(v) STATE.autoBhop=v end})
 MainTab:CreateToggle({Name="Slide Strafe", CurrentValue=true, Flag="AutoSlideStrafe",
     Callback=function(v) STATE.autoSlideStrafe=v end})
-MainTab:CreateToggle({Name="Jump Peek",
-    Info="Only if target >6 studs above + 2.5s cooldown",
-    CurrentValue=true, Flag="AutoJumpPeek",
+MainTab:CreateToggle({Name="Jump Peek", CurrentValue=true, Flag="AutoJumpPeek",
     Callback=function(v) STATE.autoJumpPeek=v end})
 MainTab:CreateToggle({Name="Natural Pauses", CurrentValue=true, Flag="NaturalPause",
     Callback=function(v) STATE.naturalPause=v end})
@@ -1296,9 +1391,7 @@ MainTab:CreateSlider({Name="Move Transition Speed", Range={2,40}, Increment=1,
     Callback=function(v) STATE.moveTransition=v end})
 
 MainTab:CreateSection("Camera Follow")
-MainTab:CreateToggle({Name="Follow Movement Direction",
-    Info="Camera only follows pure chase direction (no strafe whip)",
-    CurrentValue=true, Flag="FollowMove",
+MainTab:CreateToggle({Name="Follow Movement Direction", CurrentValue=true, Flag="FollowMove",
     Callback=function(v) STATE.followMovement=v end})
 MainTab:CreateToggle({Name="Level Pitch While Moving", CurrentValue=true, Flag="LevelPitch",
     Callback=function(v) STATE.levelPitch=v end})
@@ -1342,18 +1435,18 @@ MainTab:CreateSlider({Name="Scan Interval", Range={0.05,1.5}, Increment=0.05, Su
 MainTab:CreateSection("Aim (Spring-Damper)")
 MainTab:CreateSlider({
     Name="Aim Stiffness",
-    Info="Spring stiffness. 100 = natural flick (~0.5s for 90°). 200+ = faster",
-    Range={20,300}, Increment=5, CurrentValue=100, Flag="AimStiffness",
+    Info="Spring stiffness. 180 = semi-fast natural. 100 = slow. 300+ = fast.",
+    Range={20,400}, Increment=5, CurrentValue=180, Flag="AimStiffness",
     Callback=function(v) STATE.aimStiffness=v end})
 MainTab:CreateSlider({
     Name="Aim Damping",
-    Info="Damping. Critical = 2×sqrt(stiffness). 20 for stiffness 100 = no oscillation",
-    Range={5,60}, Increment=1, CurrentValue=20, Flag="AimDamping",
+    Info="Damping. Critical = 2×sqrt(stiffness). For 180: 27. For 100: 20.",
+    Range={5,60}, Increment=1, CurrentValue=27, Flag="AimDamping",
     Callback=function(v) STATE.aimDamping=v end})
 MainTab:CreateSlider({
     Name="Max Angular Velocity",
-    Info="Rad/s cap. 3.0 = 172°/s = natural flick. 5+ = fast",
-    Range={0.5,15}, Increment=0.1, Suffix=" rad/s", CurrentValue=3.0, Flag="MaxAimVel",
+    Info="Rad/s cap. 3.5 = 200°/s = fast human flick",
+    Range={0.5,15}, Increment=0.1, Suffix=" rad/s", CurrentValue=3.5, Flag="MaxAimVel",
     Callback=function(v) STATE.maxAimVel=v end})
 MainTab:CreateSlider({
     Name="Position Smooth",
@@ -1362,14 +1455,24 @@ MainTab:CreateSlider({
     Callback=function(v) STATE.positionSmooth=v end})
 MainTab:CreateSlider({
     Name="Velocity Smooth",
-    Info="Target velocity smoothing for prediction. HIGHER = faster velocity response",
+    Info="Target velocity smoothing. HIGHER = faster response",
     Range={5,80}, Increment=1, CurrentValue=20, Flag="VelSmooth",
     Callback=function(v) STATE.velocitySmooth=v end})
+MainTab:CreateSlider({
+    Name="Velocity Samples",
+    Info="Frames to average target velocity (reduces prediction noise)",
+    Range={1,10}, Increment=1, CurrentValue=5, Flag="VelSamples",
+    Callback=function(v) STATE.velocitySamples=v end})
 MainTab:CreateSlider({
     Name="Predictive Lead",
     Info="Seconds ahead. Compensates aim lag on moving targets",
     Range={0,0.3}, Increment=0.01, Suffix=" s", CurrentValue=0.08, Flag="PredictiveLead",
     Callback=function(v) STATE.predictiveLead=v end})
+MainTab:CreateSlider({
+    Name="Jump Lead Scale",
+    Info="Reduce prediction during target jumps (avoids overshoot)",
+    Range={0,1}, Increment=0.05, CurrentValue=0.6, Flag="JumpLeadScale",
+    Callback=function(v) STATE.jumpLeadScale=v end})
 MainTab:CreateSlider({Name="Settle Time", Range={0,0.6}, Increment=0.01, Suffix=" s",
     CurrentValue=0.10, Flag="SettleTime", Callback=function(v) STATE.settleTime=v end})
 MainTab:CreateSlider({Name="Reaction Delay", Range={0,1.5}, Increment=0.05, Suffix=" s",
@@ -1414,10 +1517,11 @@ task.spawn(function()
             statusLabel:Set({
                 Title = "Bot Active",
                 Content = string.format(
-                    "Focus: %s (%.1f st) | Cross: %s\nAim: %s | Sniper: %s\nMove: %s | Sprint: %s | Cam: %s\nMode: %s%s | Shots: %d | Kills: %d\nFireGate: %d hit / %d miss (%.0f%%)\nFocusSwitches: %d | Orbs: %d | Respawns: %d\nBlocked: %d | CamBlocked: %d | Stuck: %d\nSlides: %d/%d | Jumps: %d | Bhop: %d\nScans: %d | Hits: %d | Fighters: %s",
+                    "Focus: %s (%.1f st) | Cross: %s\nAim: %s | Scope: %s\nMove: %s | Sprint: %s | Cam: %s\nOrb: %s (%s)\nMode: %s%s | Shots: %d | Kills: %d\nFireGate: %d hit / %d miss (%.0f%%)\nFocusSwitches: %d | Orbs: %d | Respawns: %d\nBlocked: %d | CamBlocked: %d | Stuck: %d\nSlides: %d/%d | Jumps: %d | Bhop: %d\nScans: %d | Hits: %d | Fighters: %s",
                     STATE.status.focus, STATE.status.dist, STATE.status.cross,
                     STATE.status.aim, STATE.status.scope,
                     STATE.status.move, tostring(STATE.status.sprint), STATE.status.cam,
+                    currentOrb and "yes" or "no", STATE.status.orbReason,
                     STATE.status.mode, STATE.status.reloading and " [RELOADING]" or "",
                     STATE.status.shots, STATE.status.kills,
                     fireGateHits, fireGateMisses, gateHitPct,
@@ -1469,11 +1573,27 @@ SettingsTab:CreateButton({Name="Test Orb Collect", Callback=function()
         Rayfield:Notify({Title="Orb Test", Content="No orbs in workspace"})
     end
 end})
-SettingsTab:CreateButton({Name="Reset Sniper State",
-    Info="Force sniper back to idle if stuck",
+SettingsTab:CreateButton({Name="Reset Sniper State", Callback=function()
+    sniperState = "idle"; setAiming(false)
+    Rayfield:Notify({Title="Sniper Reset", Content="State reset to idle"})
+end})
+SettingsTab:CreateButton({Name="Check NeedsAmmo", Info="Diagnostic for ammo status",
     Callback=function()
-        sniperState = "idle"; setAiming(false)
-        Rayfield:Notify({Title="Sniper Reset", Content="State reset to idle"})
+        local f = Mechanics.LocalFighter
+        if not f then return end
+        local msg = "Items: "
+        if f.Items then
+            for i = 1, 4 do
+                local it = f.Items[i]
+                if it then
+                    local ammo = getAmmo(it)
+                    local maxAmmo = it.Info and it.Info.MaxAmmo
+                    msg = msg .. string.format("[%d:%s ammo=%s/%s] ", i, it.Name, tostring(ammo), tostring(maxAmmo))
+                end
+            end
+        end
+        print("[NeedsAmmo] " .. msg .. "result=" .. tostring(needsAmmo(f)))
+        Rayfield:Notify({Title="Ammo Check", Content=msg})
     end})
 SettingsTab:CreateSection("Cleanup")
 SettingsTab:CreateButton({Name="Force Stop", Callback=function()
@@ -1495,6 +1615,6 @@ SettingsTab:CreateButton({Name="Unload Script", Callback=function()
     Rayfield:Destroy()
 end})
 
-Rayfield:Notify({Title="Rivals FFA Auto-Kill v14",
-    Content="Spring-damper aim + smarter movement + fixed sniper loaded.",
+Rayfield:Notify({Title="Rivals FFA Auto-Kill v15",
+    Content="Faster smooth aim + always scope + 3rd person + smart orbs loaded.",
     Duration=5, Image=4483362458})
