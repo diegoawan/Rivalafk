@@ -1,6 +1,8 @@
 -- ═══════════════════════════════════════════════════════════════
---   RIVALS FFA AUTO-KILL  |  Rayfield UI  |  v21 (Legit + Game Sense)
---   Fixed UI callbacks/ping cache + deflect/smoke/ledge sense
+--   RIVALS FFA AUTO-KILL  |  Rayfield UI  |  v20.1
+--   No auto-switch + anti-shake + fixed map scan
+--   + full weapon table, anti-teleport, weapon-specific aim,
+--     damage dodge, and bug fixes
 -- ═══════════════════════════════════════════════════════════════
 
 local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
@@ -56,57 +58,45 @@ local FighterController = require(Controllers:WaitForChild("FighterController"))
 local CameraController  = require(Controllers:WaitForChild("CameraController"))
 local GameplayUtility   = require(RSModules:WaitForChild("GameplayUtility"))
 local DuelController    = require(Controllers:WaitForChild("DuelController"))
-local PlayerModule      = PS:WaitForChild("PlayerModule")
-local ControlModule     = require(PlayerModule:WaitForChild("ControlModule"))
-local KeyboardModule    = require(PlayerModule:WaitForChild("ControlModule"):WaitForChild("Keyboard"))
-
-local function unwrapOption(opt, fallback)
-    if type(opt) == "table" then opt = opt[1] end
-    if type(opt) == "string" and opt ~= "" then return opt end
-    return fallback
-end
+local PlayerModule   = PS:WaitForChild("PlayerModule")
+local ControlModule  = require(PlayerModule:WaitForChild("ControlModule"))
+local KeyboardModule = require(PlayerModule:WaitForChild("ControlModule"):WaitForChild("Keyboard"))
 
 -- ═══ STATE ═══
 local STATE = {
     enabled = false,
     -- AIM
-    aimStiffness     = 100.0,
-    aimDamping       = 20.0,
-    maxAimVel        = 3.0,
-    aimDeadzone      = 0.005,
-    positionDeadzone = 0.4,
-    postFireFreeze   = 0.10,
-    positionSmooth   = 15.0,
-    rawPosSmooth     = 30.0,
-    velocitySamples  = 8,
-    predictiveLead   = 0.06,
-    stationaryThresh = 2.0,
+    aimStiffness    = 100.0,
+    aimDamping      = 20.0,
+    maxAimVel       = 3.0,
+    aimDeadzone     = 0.005,       -- was 0.0025 — doubled for shake
+    positionDeadzone = 0.4,        -- NEW: studs, ignore pos changes below this
+    postFireFreeze  = 0.10,        -- was 0.08
+    positionSmooth  = 15.0,        -- was 20
+    rawPosSmooth    = 30.0,        -- was 45
+    velocitySmooth  = 25.0,
+    velocitySamples = 8,
+    predictiveLead  = 0.06,
+    stationaryThresh = 2.0,        -- was 1.5
     pingCompensation = true,
-    jumpLeadScale    = 0.65,
-    settleTime       = 0.10,
-    reactionDelay    = 0.18,
-    autoAim          = true,
-    autoShoot        = true,
+    jumpLeadScale   = 0.6,
+    settleTime      = 0.10,
+    reactionDelay   = 0.18,
+    autoAim         = true,
+    autoShoot       = true,
     -- HEAD AIM
-    headAim          = true,
+    headAim         = true,
     -- HUMANIZATION
-    aimDriftAmp      = 0.04,
-    aimDriftSpeed    = 0.3,
-    aimOvershootDeg  = 1.2,
-    -- GAME SENSE
-    respectSmoke     = true,
-    skipInvincible   = true,
-    deflectDiscipline = true,
-    hazardAvoidance  = true,
-    damageFlipChance = 0.35,
+    aimDriftAmp     = 0.0,
+    aimDriftSpeed   = 0.3,
     -- FIRE
-    fireHysteresis   = 0.25,
-    strictFireGate   = true,
-    crosshairTol     = 1.2,
+    fireHysteresis  = 0.25,
+    strictFireGate  = true,
+    crosshairTol    = 1.2,
     -- SNIPER
-    sniperScopeMode    = true,
-    sniperScopeTime    = 1.2,
-    sniperScopeGrace   = 0.5,
+    sniperScopeMode = true,
+    sniperScopeTime = 1.2,         -- user-tunable
+    sniperScopeGrace = 0.5,
     sniperShotCooldown = 0.2,
     -- CAMERA
     alwaysScope     = false,
@@ -117,16 +107,16 @@ local STATE = {
     levelPitch      = true,
     cameraWallProbe = 4.0,
     -- TARGETING
-    fovRadius                = 500,
-    seekRange                = 1500,
-    scanInterval             = 0.35,
-    targetMode               = "nearest",
-    focusLostTime            = 8.0,
-    focusDropInvis           = 3.0,
-    combatDropInvis          = 0.35,
-    blacklistDuration        = 4.0,
-    behindThreatRange        = 15.0,
-    threatOverrideCooldown   = 0.4,
+    fovRadius       = 500,
+    seekRange       = 1500,
+    scanInterval    = 0.35,
+    targetMode      = "nearest",
+    focusLostTime   = 8.0,
+    focusDropInvis  = 3.0,
+    combatDropInvis = 0.35,
+    blacklistDuration = 4.0,
+    behindThreatRange = 15.0,
+    threatOverrideCooldown = 0.4,
     activeShootOverrideBlock = 1.2,
     -- MOVEMENT
     autoStrafe      = true,
@@ -145,51 +135,55 @@ local STATE = {
     chaseRange      = 0.85,
     retreatHP       = 0.3,
     -- MAP SCAN
-    mapScanEnabled     = true,
-    mapSize            = 20,
-    mapCellSize        = 3.0,
-    mapScanInterval    = 2.0,
-    mapCellsPerFrame   = 20,
-    mapUseForPathing   = true,
+    mapScanEnabled  = true,
+    mapSize         = 20,
+    mapCellSize     = 3.0,
+    mapScanInterval = 2.0,
+    mapCellsPerFrame = 20,
+    mapUseForPathing = true,
     mapDirectThreshold = 6.0,
     -- ORB COLLECT
-    autoCollectHeal     = true,
-    autoCollectAmmo     = true,
+    autoCollectHeal = true,
+    autoCollectAmmo = true,
     healPickupThreshold = 0.75,
-    orbScanInterval     = 0.5,
+    orbScanInterval = 0.5,
     -- WEAPONS
-    autoReload     = true,
-    weaponMode     = "auto",
-    smartReload    = true,
-    reloadSafeDist = 40.0,
-    reloadTimeout  = 4.0,
-    autoLoadout    = true,
-    loadout        = {"Assault Rifle", "Spray", "Spear", "Grenade"},
+    autoReload      = true,
+    reloading       = false,       -- ✅ FIX: moved here so needsAmmo can see it
+    reloadStartAt   = 0,           -- ✅ FIX: moved here
+    weaponMode      = "auto",      -- auto | primary | secondary (NO auto-switch)
+    smartReload     = true,
+    reloadSafeDist  = 40.0,
+    reloadTimeout   = 4.0,
+    autoLoadout     = true,
+    loadout         = {"Assault Rifle", "Spray", "Spear", "Grenade"},
     -- WALL AVOID
-    wallAvoid        = true,
-    wallProbeDist    = 5.5,
-    stuckJump        = true,
+    wallAvoid       = true,
+    wallProbeDist   = 5.5,
+    stuckJump       = true,
     stuckAngleReroll = true,
     -- RESPAWN
-    autoRespawn = true,
+    autoRespawn     = true,
     -- PROTECTION
     protectiveModeEnabled = true,
-    deathStreakThreshold  = 3,
-    deathStreakWindow     = 20.0,
-    protectiveDuration    = 5.0,
-    respawnGraceTime      = 2.0,
+    deathStreakThreshold = 3,
+    deathStreakWindow   = 20.0,
+    protectiveDuration  = 5.0,
+    respawnGraceTime    = 2.0,
     -- OOB
-    oobRecovery      = true,
+    oobRecovery     = true,
     oobCheckInterval = 0.3,
+    -- DODGE
+    damageDodgeEnabled = true,     -- ✅ NEW: dodge on big HP hits
+    damageDodgeThreshold = 4,
+    damageDodgeDuration = 0.4,
     -- STATUS
-    status = {
-        focus="-", dist=0, shots=0, kills=0, mode="-",
-        reloading=false, move="-", sprint=false, cam="-", orbs=0,
-        cross="-", scope="-", aim="-", orbReason="-",
-        threat="-", deaths=0, protective=false, grace=0,
-        oob=false, ping=0, weaponLock="-", path="-",
-        mapCells=0, mapReady=false, mapPct=0, sense="-",
-    },
+    status = {focus="-", dist=0, shots=0, kills=0, mode="-",
+              reloading=false, move="-", sprint=false, cam="-", orbs=0,
+              cross="-", scope="-", aim="-", orbReason="-",
+              threat="-", deaths=0, protective=false, grace=0,
+              oob=false, ping=0, weaponLock="-", path="-",
+              mapCells=0, mapReady=false, mapPct=0},
 }
 
 local scanCount, scanHits = 0, 0
@@ -198,36 +192,95 @@ local slideAttempts, slideSuccess, jumpAttempts = 0, 0, 0
 local bhopCount, orbCollected = 0, 0
 local focusSwitches, respawnAttempts, camWallBlocked = 0, 0, 0
 local fireGateHits, fireGateMisses = 0, 0
-local oobEvents, weaponSwitches, pathComputes, pathFoundCount = 0, 0, 0, 0
+local oobEvents = 0
+local weaponSwitches = 0
+local pathComputes = 0
+local pathFoundCount = 0
+local dodgeCount = 0
 
-local weaponLockedSlot, weaponLockedUntil, lastWeaponSwitchLog = nil, 0, 0
+-- Weapon lock
+local weaponLockedSlot = nil
+local weaponLockedUntil = 0
+local lastWeaponSwitchLog = 0
+
+-- Post-fire freeze
 local postFireFreezeUntil = 0
+
+-- Protection
 local wasReady = false
 local deathTimestamps = {}
-local protectiveModeUntil, respawnGraceUntil = 0, 0
-local behindThreat, threatOverrideCooldown = nil, 0
-local oobCache = {at = 0, val = false}
-local safePosSamples, lastSafePos, lastSafeTime = {}, nil, 0
-local sniperState, sniperScopeStart, sniperCooldownUntil, sniperLastVisibleAt = "idle", 0, 0, 0
-local driftPhase = math.random() * 10
-local isReloading, reloadStartAt = false, 0
+local protectiveModeUntil = 0
+local respawnGraceUntil = 0
+local behindThreat = nil
+local threatOverrideCooldown = 0
 
--- ═══ WEAPON PROFILES ═══
+-- Dodge
+local lastHealthForDodge = nil
+local dodgeUntil = 0
+local dodgeDir = nil
+
+-- OOB
+local oobCache = {at = 0, val = false}
+local safePosSamples = {}
+local lastSafePos = nil
+local lastSafeTime = 0
+
+-- Sniper
+local sniperState = "idle"
+local sniperScopeStart = 0
+local sniperCooldownUntil = 0
+local sniperLastVisibleAt = 0
+
+-- Aim drift
+local driftPhase = math.random() * 10
+
+-- ═══ WEAPON PROFILES (COMPLETE) ═══
 local WEAPONS = {
-    ["Assault Rifle"] = {min=8, max=48, shootInterval=0.05},
-    ["Handgun"]       = {min=6, max=38, shootInterval=0.12},
-    ["Revolver"]      = {min=10, max=45, shootInterval=0.35},
-    ["Minigun"]       = {min=15, max=60, shootInterval=0.05},
-    ["Flamethrower"]  = {min=3, max=16, hold=true, penetrates=true, shootInterval=0.05},
-    ["Shotgun"]       = {min=2, max=16, shootInterval=0.25},
-    ["Paintball Gun"] = {min=10, max=40, shootInterval=0.08},
-    ["Sniper"]        = {min=45, max=220, alwaysAim=true, shootInterval=0.7},
-    ["Wildcat"]       = {min=10, max=50, mostlyAim=true, shootInterval=0.08},
-    ["Spray"]         = {min=8, max=40, penetrates=true, shootInterval=0.05},
-    ["Bow"]           = {min=25, max=140, lead=2.2, shootInterval=0.8},
-    ["Grenade"]       = {throwable="arc"},
-    ["Molotov"]       = {throwable="arc"},
-    ["Flashbang"]     = {throwable="pop"},
+    ["Assault Rifle"]    = {min=8,  max=48,  shootInterval=0.05},
+    ["Handgun"]          = {min=6,  max=38,  shootInterval=0.12},
+    ["Revolver"]         = {min=10, max=45,  shootInterval=0.35},
+    ["Minigun"]          = {min=15, max=60,  shootInterval=0.05},
+    ["Flamethrower"]     = {min=3,  max=16,  hold=true, shootInterval=0.05},
+    ["Shotgun"]          = {min=2,  max=16,  shootInterval=0.25},
+    ["Paintball Gun"]    = {min=10, max=40,  shootInterval=0.08},
+    ["Sniper"]           = {min=45, max=220, alwaysAim=true, shootInterval=0.7},
+    ["Wildcat"]          = {min=10, max=50,  mostlyAim=true, shootInterval=0.08},
+    ["Spray"]            = {min=8,  max=40,  shootInterval=0.05},
+    ["Bow"]              = {min=25, max=140, lead=2.2, shootInterval=0.8},
+    ["Energy Pistols"]   = {min=8,  max=38,  shootInterval=0.12},
+    ["Energy Rifle"]     = {min=14, max=55,  shootInterval=0.08},
+    ["Exogun"]           = {min=18, max=70,  lead=1.5, shootInterval=0.15},
+    ["Grenade Launcher"] = {min=15, max=60,  lead=2.0, shootInterval=0.7},
+    ["Freeze Ray"]       = {min=10, max=40,  shootInterval=0.10},
+    ["Gunblade"]         = {min=6,  max=35,  shootInterval=0.10},
+    ["Scepter"]          = {min=10, max=40,  shootInterval=0.10},
+    ["Permafrost"]       = {min=10, max=40,  shootInterval=0.10},
+    ["Distortion"]       = {min=12, max=45,  shootInterval=0.10},
+    ["Glass Cannon"]     = {min=12, max=45,  shootInterval=0.10},
+    ["Grappler"]         = {min=15, max=60,  shootInterval=0.20},
+    ["Warper"]           = {min=12, max=45,  shootInterval=0.15},
+    ["RNG Dice"]         = {min=12, max=45,  shootInterval=0.15},
+    ["Glast Shard"]      = {min=10, max=40,  shootInterval=0.15},
+    -- Throwables
+    ["Grenade"]          = {throwable="arc"},
+    ["Molotov"]          = {throwable="arc"},
+    ["Flashbang"]        = {throwable="pop"},
+    ["Subspace Tripmine"]= {throwable=nil},
+    ["Satchel"]          = {throwable=nil},
+    -- Melee
+    ["Spear"]   = {melee=true, min=2, max=8,  hold=true, shootInterval=0.30},
+    ["Sword"]   = {melee=true, min=2, max=8,  hold=true, shootInterval=0.30},
+    ["Knife"]   = {melee=true, min=2, max=6,  hold=true, shootInterval=0.25},
+    ["Bat"]     = {melee=true, min=2, max=7,  hold=true, shootInterval=0.35},
+    ["Katana"]  = {melee=true, min=2, max=9,  hold=true, shootInterval=0.35},
+    ["Machete"] = {melee=true, min=2, max=8,  hold=true, shootInterval=0.30},
+    ["Axe"]     = {melee=true, min=2, max=8,  hold=true, shootInterval=0.40},
+    -- Utility
+    ["War Horn"]    = {},
+    ["Jump Pad"]    = {},
+    ["Riot Shield"] = {min=2, max=10, shootInterval=0.5},
+    ["Medkit"]      = {},
+    ["Trowel"]      = {throwable=nil},
 }
 local function weaponProfile(item)
     if not item or not item.Info then return {} end
@@ -237,13 +290,23 @@ local function weaponStyle(item)
     if not item or not item.Info then return "none" end
     local p = weaponProfile(item)
     if p.throwable then return "throw" end
+    if p.melee then return "auto" end
     if p.hold or (item.Info.InputSpammingEnabled and item.Info.InputSpammingEnabled.StartShooting) then
         return "auto"
     end
     return "semi"
 end
 
--- FIXED: persistent ping cache
+-- ✅ NEW: weapon-specific head/body preference
+local function wantsHeadAim(item)
+    if not STATE.headAim then return false end
+    local p = item and weaponProfile(item) or {}
+    if p.melee then return false end
+    if p.min and p.max and p.max <= 20 then return false end
+    return true
+end
+
+-- ✅ FIX: pingCache hoisted out of function so it actually caches
 local pingCache = {at = 0, val = 0.1}
 local function getPingSeconds(now)
     if now - pingCache.at < 2 then return pingCache.val end
@@ -251,33 +314,15 @@ local function getPingSeconds(now)
     local ok, ping = pcall(function()
         return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
     end)
-    pingCache.val = ok and math.clamp(ping / 1000, 0, 0.5) or 0.1
+    pingCache.val = ok and (ping / 1000) or 0.1
     return pingCache.val
 end
 
 local function getHeadPart(model)
     if not model then return nil end
     local head = model:FindFirstChild("Head") or model:FindFirstChild("head")
-    return (head and head:IsA("BasePart")) and head or nil
-end
-
-local function isFighterInvincible(f)
-    if not STATE.skipInvincible or not f then return false end
-    local e = f.Entity
-    if e and type(e.Get) == "function" then
-        local ok, v = pcall(e.Get, e, "IsInvincible")
-        if ok and v == true then return true end
-    end
-    return false
-end
-
-local function isSmoked(from, to)
-    if not STATE.respectSmoke then return false end
-    if GameplayUtility and type(GameplayUtility.GetSmokeCloudBetweenPoints) == "function" then
-        local ok, blocked = pcall(GameplayUtility.GetSmokeCloudBetweenPoints, GameplayUtility, from, to)
-        return ok and blocked == true
-    end
-    return false
+    if head and head:IsA("BasePart") then return head end
+    return nil
 end
 
 -- ═══ MAP SCAN ═══
@@ -287,6 +332,7 @@ local map = {
     lastScanAt = 0, scanInterval = 2.0,
     nextGX = -10, nextGZ = -10,
     scanComplete = false, cellsPerFrame = 20, half = 10,
+    errorCount = 0,
 }
 
 local mapRayParams = RaycastParams.new()
@@ -311,9 +357,8 @@ local function isCellWalkable(pos)
         local downRay = workspace:Raycast(pos + Vector3.new(0, 5, 0), Vector3.new(0, -10, 0), mapRayParams)
         if not downRay then return false end
         for _, h in ipairs({1.0, 2.0, 3.0, 4.0}) do
-            if workspace:Raycast(pos + Vector3.new(0, h, 0), Vector3.new(0, 0.5, 0), mapRayParams) then
-                return false
-            end
+            local upHit = workspace:Raycast(pos + Vector3.new(0, h, 0), Vector3.new(0, 0.5, 0), mapRayParams)
+            if upHit then return false end
         end
         return true
     end)
@@ -327,12 +372,17 @@ local function scanMapIncremental(myPos, now)
     end
     if now - map.lastScanAt >= STATE.mapScanInterval then
         map.lastScanAt = now
-        map.centerX, map.centerY, map.centerZ = myPos.X, myPos.Y, myPos.Z
-        map.size, map.cellSize = STATE.mapSize, STATE.mapCellSize
+        map.centerX = myPos.X
+        map.centerY = myPos.Y
+        map.centerZ = myPos.Z
+        map.size = STATE.mapSize
+        map.cellSize = STATE.mapCellSize
         map.half = math.floor(map.size / 2)
         map.cellsPerFrame = STATE.mapCellsPerFrame
-        map.nextGX, map.nextGZ = -map.half, -map.half
+        map.nextGX = -map.half
+        map.nextGZ = -map.half
         map.scanComplete = false
+        map.errorCount = 0
         pcall(setupMapFilter)
         for gx = -map.half, map.half do map.cells[gx] = {} end
     end
@@ -342,16 +392,17 @@ local function scanMapIncremental(myPos, now)
             local gx, gz = map.nextGX, map.nextGZ
             local wx = map.centerX + gx * map.cellSize
             local wz = map.centerZ + gz * map.cellSize
-            map.cells[gx] = map.cells[gx] or {}
-            map.cells[gx][gz] = isCellWalkable(Vector3.new(wx, map.centerY, wz))
-            gz += 1
+            local walkable = isCellWalkable(Vector3.new(wx, map.centerY, wz))
+            if not map.cells[gx] then map.cells[gx] = {} end
+            map.cells[gx][gz] = walkable
+            gz = gz + 1
             if gz > map.half then
                 gz = -map.half
-                gx += 1
+                gx = gx + 1
                 if gx > map.half then map.scanComplete = true end
             end
             map.nextGX, map.nextGZ = gx, gz
-            scanned += 1
+            scanned = scanned + 1
         end
     end
     if map.scanComplete then
@@ -359,8 +410,8 @@ local function scanMapIncremental(myPos, now)
         for gx = -map.half, map.half do
             if map.cells[gx] then
                 for gz = -map.half, map.half do
-                    total += 1
-                    if map.cells[gx][gz] then count += 1 end
+                    total = total + 1
+                    if map.cells[gx][gz] then count = count + 1 end
                 end
             end
         end
@@ -395,7 +446,7 @@ local function findPath(fromPos, toPos)
                     local nx, nz = ex + dx, ez + dz
                     if math.abs(nx) <= map.half and math.abs(nz) <= map.half
                        and map.cells[nx] and map.cells[nx][nz] then
-                        ex, ez, found = nx, nz, true; break
+                        ex, ez = nx, nz; found = true; break
                     end
                 end
                 if found then break end
@@ -405,12 +456,13 @@ local function findPath(fromPos, toPos)
         if not found then return nil end
     end
     local queue = {{sx, sz}}
-    local visited, parent = {}, {}
+    local visited = {}
+    local parent = {}
     local key = function(x, z) return (x + map.half) * 1000 + (z + map.half) end
     visited[key(sx, sz)] = true
     local head = 1
     while head <= #queue do
-        local cur = queue[head]; head += 1
+        local cur = queue[head]; head = head + 1
         local cx, cz = cur[1], cur[2]
         if cx == ex and cz == ez then
             local path = {}
@@ -425,21 +477,21 @@ local function findPath(fromPos, toPos)
         end
         for _, d in ipairs({{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}) do
             local nx, nz = cx + d[1], cz + d[2]
-            if math.abs(nx) <= map.half and math.abs(nz) <= map.half
-               and map.cells[nx] and map.cells[nx][nz] then
-                local canPass = true
-                if d[1] ~= 0 and d[2] ~= 0 then
-                    if not (map.cells[cx + d[1]] and map.cells[cx + d[1]][cz])
-                       or not (map.cells[cx] and map.cells[cx][cz + d[2]]) then
-                        canPass = false
+            if math.abs(nx) <= map.half and math.abs(nz) <= map.half then
+                if map.cells[nx] and map.cells[nx][nz] then
+                    local diagonal = (d[1] ~= 0 and d[2] ~= 0)
+                    local canPass = true
+                    if diagonal then
+                        if not (map.cells[cx + d[1]] and map.cells[cx + d[1]][cz]) then canPass = false end
+                        if not (map.cells[cx] and map.cells[cx][cz + d[2]]) then canPass = false end
                     end
-                end
-                if canPass then
-                    local nk = key(nx, nz)
-                    if not visited[nk] then
-                        visited[nk] = true
-                        parent[nk] = {cx, cz}
-                        table.insert(queue, {nx, nz})
+                    if canPass then
+                        local nk = key(nx, nz)
+                        if not visited[nk] then
+                            visited[nk] = true
+                            parent[nk] = {cx, cz}
+                            table.insert(queue, {nx, nz})
+                        end
                     end
                 end
             end
@@ -448,20 +500,30 @@ local function findPath(fromPos, toPos)
     return nil
 end
 
-local currentPath, pathIndex, lastPathCompute, lastPathFrom, lastPathTo = nil, 1, 0, nil, nil
+local currentPath = nil
+local pathIndex = 1
+local lastPathCompute = 0
+local lastPathFrom = nil
+local lastPathTo = nil
+
 local function updatePath(myPos, goalPos, now)
-    if not STATE.mapScanEnabled or not STATE.mapUseForPathing or not goalPos then
+    if not STATE.mapScanEnabled or not STATE.mapUseForPathing then
         currentPath = nil; return
     end
-    local needRecompute = not currentPath
-        or not lastPathTo or (goalPos - lastPathTo).Magnitude > 8
-        or not lastPathFrom or (myPos - lastPathFrom).Magnitude > 10
-        or (now - lastPathCompute > 2)
+    if not goalPos then currentPath = nil; return end
+    local needRecompute = false
+    if not currentPath then needRecompute = true
+    elseif not lastPathTo or (goalPos - lastPathTo).Magnitude > 8 then needRecompute = true
+    elseif not lastPathFrom or (myPos - lastPathFrom).Magnitude > 10 then needRecompute = true
+    elseif now - lastPathCompute > 2 then needRecompute = true end
     if needRecompute and map.scanComplete then
-        pathComputes += 1
+        pathComputes = pathComputes + 1
         currentPath = findPath(myPos, goalPos)
-        pathIndex, lastPathCompute, lastPathFrom, lastPathTo = 1, now, myPos, goalPos
-        if currentPath then pathFoundCount += 1 end
+        pathIndex = 1
+        lastPathCompute = now
+        lastPathFrom = myPos
+        lastPathTo = goalPos
+        if currentPath then pathFoundCount = pathFoundCount + 1 end
     end
 end
 
@@ -469,8 +531,9 @@ local function getNextWaypoint(myPos)
     if not currentPath or pathIndex > #currentPath then return nil end
     while pathIndex <= #currentPath do
         local wp = currentPath[pathIndex]
-        if Vector3.new(wp.X - myPos.X, 0, wp.Z - myPos.Z).Magnitude < 3 then
-            pathIndex += 1
+        local diff = Vector3.new(wp.X - myPos.X, 0, wp.Z - myPos.Z)
+        if diff.Magnitude < 3 then
+            pathIndex = pathIndex + 1
         else
             return wp
         end
@@ -478,7 +541,7 @@ local function getNextWaypoint(myPos)
     return nil
 end
 
--- ═══ OOB & HAZARD SENSE ═══
+-- ═══ OOB ═══
 local function isOutOfBounds(now)
     if not STATE.oobRecovery then return false end
     if now - oobCache.at < STATE.oobCheckInterval then return oobCache.val end
@@ -489,7 +552,8 @@ local function isOutOfBounds(now)
         if d:IsA("TextLabel") or d:IsA("TextButton") then
             local t = d.Text or ""
             if t:find("RETURN TO") or t:find("OUT OF BOUNDS") or t:find("LEAVING THE") then
-                local vis, obj = true, d
+                local vis = true
+                local obj = d
                 while obj and obj ~= pg do
                     if obj:IsA("GuiObject") and not obj.Visible then vis = false; break end
                     obj = obj.Parent
@@ -506,48 +570,26 @@ local function recordSafePos(pos, now)
     if not lastSafePos or (pos - lastSafePos).Magnitude > 25 then
         table.insert(safePosSamples, pos)
         while #safePosSamples > 15 do table.remove(safePosSamples, 1) end
-        lastSafePos, lastSafeTime = pos, now
+        lastSafePos = pos; lastSafeTime = now
     end
 end
 
 local function getSafePos()
     if #safePosSamples == 0 then return lastSafePos end
     local sum = Vector3.zero
-    for _, p in ipairs(safePosSamples) do sum += p end
+    for _, p in ipairs(safePosSamples) do sum = sum + p end
     return sum / #safePosSamples
-end
-
-local function findHazardEscape(myPos)
-    if not STATE.hazardAvoidance then return nil end
-    local bestPush, count = Vector3.zero, 0
-    for _, child in ipairs(workspace:GetChildren()) do
-        local n = child.Name:lower()
-        local isHaz = n:find("molotov") or n:find("tripmine") or n:find("satchel")
-            or n:find("vortex") or child.Name:sub(1, 11) == "Throwable -"
-        if isHaz then
-            local pos = child:IsA("BasePart") and child.Position
-                or (child:IsA("Model") and child:GetPivot().Position)
-            if pos then
-                local flat = Vector3.new(myPos.X - pos.X, 0, myPos.Z - pos.Z)
-                local d = flat.Magnitude
-                if d > 0.1 and d < 16 then
-                    bestPush += flat.Unit * ((16 - d) / 16)
-                    count += 1
-                end
-            end
-        end
-    end
-    return count > 0 and bestPush.Magnitude > 0.1 and bestPush.Unit or nil
 end
 
 -- ═══ CAMERA MODE ═══
 local function applyCameraMode()
     if not LP then return end
-    LP.CameraMode = Enum.CameraMode.Classic
     if STATE.thirdPerson then
-        LP.CameraMaxZoomDistance, LP.CameraMinZoomDistance = 12, 8
+        LP.CameraMode = Enum.CameraMode.Classic
+        LP.CameraMaxZoomDistance = 12; LP.CameraMinZoomDistance = 8
     else
-        LP.CameraMaxZoomDistance, LP.CameraMinZoomDistance = 0.5, 0.5
+        LP.CameraMode = Enum.CameraMode.Classic
+        LP.CameraMaxZoomDistance = 0.5; LP.CameraMinZoomDistance = 0.5
     end
 end
 pcall(applyCameraMode)
@@ -564,7 +606,7 @@ local function kb()
     if active and (active.forwardValue ~= nil or active.moveVector ~= nil) then
         kbCache = active; return kbCache
     end
-    for _, ctrl in pairs((ControlModule and ControlModule.controllers) or {}) do
+    for mod, ctrl in pairs((ControlModule and ControlModule.controllers) or {}) do
         if type(ctrl) == "table" and (ctrl.forwardValue ~= nil or ctrl.moveVector ~= nil) then
             kbCache = ctrl; return ctrl
         end
@@ -589,11 +631,10 @@ local function applyMove(dir)
         flatLook = flatLook.Magnitude > 0.01 and flatLook.Unit or Vector3.zAxis
         local right = flatLook:Cross(Vector3.yAxis)
         local fwd, side = dir:Dot(flatLook), dir:Dot(right)
-        -- FIXED: proper sign mapping for left/right
         k.forwardValue  = fwd  > 0 and  fwd  or 0
         k.backwardValue = fwd  < 0 and -fwd  or 0
-        k.rightValue    = side > 0 and  side or 0
-        k.leftValue     = side < 0 and -side or 0
+        k.rightValue    = side > 0 and -side or 0
+        k.leftValue     = side < 0 and  side or 0
         pcall(k.UpdateMovement, k, Enum.UserInputState.Begin)
     end
 end
@@ -619,53 +660,37 @@ local function giveBackKeys()
     local hum = getHumanoid()
     if hum then pcall(function() hum:Move(Vector3.zero, false) end) end
 end
-
 local sprintActive, lastSprintAttempt = false, 0
 local function setSprint(on)
     if not Mechanics then return end
     if Mechanics.IsSprinting == on and sprintActive == on then return end
     local t = os.clock()
     if t - lastSprintAttempt < 0.15 and sprintActive == on then return end
-    lastSprintAttempt, sprintActive = t, on
-    if not pcall(function() gameCall(Mechanics.SetSprinting, Mechanics, on) end) then
+    lastSprintAttempt = t; sprintActive = on
+    local ok = pcall(function() gameCall(Mechanics.SetSprinting, Mechanics, on) end)
+    if not ok then
         pcall(function() VirtualInputManager:SendKeyEvent(on, Enum.KeyCode.LeftShift, false, game) end)
     end
 end
-
 local lastSlideAt, slideActive = 0, false
-local rayParams = RaycastParams.new()
-rayParams.FilterType, rayParams.IgnoreWater = Enum.RaycastFilterType.Exclude, true
-local moveRayParams = RaycastParams.new()
-moveRayParams.FilterType, moveRayParams.IgnoreWater = Enum.RaycastFilterType.Exclude, true
-
-local function setFilter(extra)
-    local list = {LP.Character}
-    local vm = workspace:FindFirstChild("ViewModels")
-    if vm then table.insert(list, vm) end
-    if extra then
-        if typeof(extra) == "Instance" then table.insert(list, extra)
-        else for _, e in pairs(extra) do table.insert(list, e) end end
-    end
-    rayParams.FilterDescendantsInstances = list
-end
-
-local function hasFloorAhead(origin, dir, dist)
-    setFilter(nil)
-    local flat = Vector3.new(dir.X, 0, dir.Z)
-    if flat.Magnitude < 0.05 then return true end
-    return workspace:Raycast(origin + flat.Unit * dist + Vector3.new(0, 1, 0), Vector3.new(0, -18, 0), rayParams) ~= nil
-end
-
-local function trySlide(origin, dir)
+local function trySlide()
     if os.clock() - lastSlideAt < 0.65 or slideActive then return false end
-    if origin and dir and not hasFloorAhead(origin, dir, 7) then return false end
-    lastSlideAt = os.clock(); slideAttempts += 1
+    lastSlideAt = os.clock(); slideAttempts = slideAttempts + 1
     if Mechanics and Mechanics.SetSliding then
-        if pcall(function() Mechanics:SetSliding(true) end) then
-            slideActive = true; slideSuccess += 1
+        local ok = pcall(function() Mechanics:SetSliding(true) end)
+        if ok then
+            slideActive = true; slideSuccess = slideSuccess + 1
             task.delay(0.45, function()
                 pcall(function() Mechanics:SetSliding(false) end); slideActive = false
             end)
+            return true
+        end
+    end
+    if Mechanics and Mechanics.Slide then
+        local ok = pcall(function() Mechanics:Slide() end)
+        if ok then
+            slideActive = true; slideSuccess = slideSuccess + 1
+            task.delay(0.45, function() slideActive = false end)
             return true
         end
     end
@@ -677,33 +702,31 @@ local function trySlide(origin, dir)
     slideActive = true; task.delay(0.45, function() slideActive = false end)
     return true
 end
-
 local lastJumpAt = 0
 local function tryJump()
-    if not STATE.autoJump or os.clock() - lastJumpAt < 1.2 then return false end
+    if os.clock() - lastJumpAt < 1.5 then return false end
     local hum = getHumanoid()
     if hum and hum.Health > 0 then
         pcall(function() hum.Jump = true end)
-        lastJumpAt = os.clock(); jumpAttempts += 1
+        lastJumpAt = os.clock(); jumpAttempts = jumpAttempts + 1
         return true
     end
     return false
 end
-
 local lastBhopAt = 0
-local function tryBhop(origin, dir)
-    if not STATE.autoBhop or os.clock() - lastBhopAt < 2.4 then return false end
-    if origin and dir and not hasFloorAhead(origin, dir, 6) then return false end
-    if math.random() > 0.65 then return false end
+local function tryBhop()
+    if not STATE.autoBhop then return false end
+    if os.clock() - lastBhopAt < 3.0 then return false end
+    if math.random() > 0.6 then return false end
     local hum = getHumanoid()
     if hum and hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Running then
         pcall(function() hum.Jump = true end)
-        lastBhopAt = os.clock(); bhopCount += 1
+        lastBhopAt = os.clock()
+        bhopCount = bhopCount + 1
         return true
     end
     return false
 end
-
 local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
 local function rootPart(fighter)
     local e = fighter and fighter.Entity; local m = e and e.Model
@@ -711,25 +734,36 @@ local function rootPart(fighter)
     return m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart"), m
 end
 
+-- ═══ RAYCAST ═══
+local rayParams = RaycastParams.new()
+rayParams.FilterType, rayParams.IgnoreWater = Enum.RaycastFilterType.Exclude, true
+local moveRayParams = RaycastParams.new()
+moveRayParams.FilterType, moveRayParams.IgnoreWater = Enum.RaycastFilterType.Exclude, true
+local function setFilter(extra)
+    local list = {LP.Character}
+    local vm = workspace:FindFirstChild("ViewModels")
+    if vm then table.insert(list, vm) end
+    if extra then
+        if typeof(extra) == "Instance" then table.insert(list, extra)
+        else for _, e in pairs(extra) do table.insert(list, e) end end
+    end
+    rayParams.FilterDescendantsInstances = list
+end
 local function freshLineOfSight(from, model, root, headPart)
     setFilter(model)
     if headPart then
-        local pt = headPart.Position
-        local hit = workspace:Raycast(from, pt - from, rayParams)
-        if (not hit or (hit.Position - pt).Magnitude < 0.5) and not isSmoked(from, pt) then
-            return true, pt
+        local hit = workspace:Raycast(from, headPart.Position - from, rayParams)
+        if not hit or (hit.Position - headPart.Position).Magnitude < 0.5 then
+            return true, headPart.Position
         end
     end
     for _, h in ipairs({1.2, 1.9, 0.6, -0.8}) do
         local pt = root.Position + Vector3.new(0, h, 0)
         local hit = workspace:Raycast(from, pt - from, rayParams)
-        if (not hit or (hit.Position - pt).Magnitude < 0.5) and not isSmoked(from, pt) then
-            return true, pt
-        end
+        if not hit or (hit.Position - pt).Magnitude < 0.5 then return true, pt end
     end
     return false, root.Position
 end
-
 local function probeWall(origin, dir, distance, exclude)
     local filter = {LP.Character}
     local vm = workspace:FindFirstChild("ViewModels")
@@ -746,7 +780,6 @@ local function probeWall(origin, dir, distance, exclude)
     end
     return false
 end
-
 local function findClearDir(origin, desiredDir, exclude)
     desiredDir = Vector3.new(desiredDir.X, 0, desiredDir.Z)
     if desiredDir.Magnitude < 0.01 then return nil end
@@ -765,7 +798,7 @@ local function findClearDir(origin, desiredDir, exclude)
     return nil
 end
 
-local function crosshairOnTarget(camPos, lookVec, targetModel, aimPoint, maxDist)
+local function crosshairOnTarget(camPos, lookVec, targetModel, targetRoot, aimPoint, maxDist)
     rayParams.FilterDescendantsInstances = {LP.Character}
     local vm = workspace:FindFirstChild("ViewModels")
     if vm then table.insert(rayParams.FilterDescendantsInstances, vm) end
@@ -791,17 +824,37 @@ end
 
 local function ensureAimPoint(target, camPos)
     local headPart = getHeadPart(target.model)
-    if STATE.headAim and headPart then
+    local curItem = Mechanics.LocalFighter and Mechanics.LocalFighter.EquippedItem
+    -- ✅ NEW: weapon-specific head/body preference
+    if wantsHeadAim(curItem) and headPart then
         local pt = headPart.Position
         setFilter(target.model)
         local hit = workspace:Raycast(camPos, pt - camPos, rayParams)
         if not hit or (hit.Position - pt).Magnitude < 1.0 then
-            target.aimHeight, target.useHeadAim = nil, true
+            target.aimHeight = nil
+            target.useHeadAim = true
             return pt, "head"
         end
     end
     target.useHeadAim = false
-    for _, h in ipairs({target.aimHeight or 1.2, 1.2, 1.9, 0.6, -0.8}) do
+    if target.aimHeight then
+        local pt = target.root.Position + Vector3.new(0, target.aimHeight, 0)
+        setFilter(target.model)
+        local hit = workspace:Raycast(camPos, pt - camPos, rayParams)
+        if not hit or (hit.Position - pt).Magnitude < 1.5 then return pt, "body" end
+        for _, h in ipairs({1.2, 1.9, 0.6, -0.8}) do
+            if h ~= target.aimHeight then
+                local pt2 = target.root.Position + Vector3.new(0, h, 0)
+                setFilter(target.model)
+                local hit2 = workspace:Raycast(camPos, pt2 - camPos, rayParams)
+                if not hit2 or (hit2.Position - pt2).Magnitude < 1.5 then
+                    target.aimHeight = h; return pt2, "body"
+                end
+            end
+        end
+        return pt, "body"
+    end
+    for _, h in ipairs({1.2, 1.9, 0.6, -0.8}) do
         local pt = target.root.Position + Vector3.new(0, h, 0)
         setFilter(target.model)
         local hit = workspace:Raycast(camPos, pt - camPos, rayParams)
@@ -830,14 +883,13 @@ local function findNearestOrb(myPos, kind)
     end
     return best, bestDist
 end
-
 local function getAmmo(item)
     if not item then return nil end
     local ok, a = pcall(item.Get, item, "Ammo"); return ok and a or nil
 end
-
 local function needsAmmo(f)
-    if not f or not f.Items or isReloading then return false end
+    if not f or not f.Items then return false end
+    if STATE.reloading then return false end       -- ✅ FIX: was nil local `reloading`
     for i = 1, 4 do
         local it = f.Items[i]
         if it and it.Info and it.Info.MaxAmmo then
@@ -852,16 +904,18 @@ end
 local focusedTarget, moveTarget = nil, nil
 local focusBlacklist = {}
 local nextScanAt, lastHealth, lastFocusFighter = 0, nil, nil
-
+-- ✅ FIX: pcall IsAlive so destroyed fighters don't crash
 local function isFighterDead(f)
+    if not f then return true end
     local ok, hp = pcall(f.GetHealth, f)
     if ok and hp and hp <= 0 then return true end
     if f.Entity and f.Entity.Humanoid and f.Entity.Humanoid.Health <= 0 then return true end
-    return not f:IsAlive()
+    local ok2, alive = pcall(function() return f:IsAlive() end)
+    if ok2 then return not alive end
+    return false
 end
-
 local function scoreFighter(f, root, model, camPos, myPos, now)
-    if isFighterDead(f) or isFighterInvincible(f) then return nil end
+    if isFighterDead(f) then return nil end
     local bl = focusBlacklist[f]
     if bl and now < bl then return nil end
     local d = (root.Position - myPos).Magnitude
@@ -870,34 +924,37 @@ local function scoreFighter(f, root, model, camPos, myPos, now)
     local vis, pt = freshLineOfSight(camPos, model, root, headPart)
     local tier = vis and 1 or 2
     local hpOk, hp = pcall(f.GetHealth, f)
-    local hpVal = hpOk and hp or 100
-    local score = STATE.targetMode == "lowest_hp" and (hpVal * 1.5 + d * 0.1)
-        or STATE.targetMode == "most_threat" and (d * 0.5 - hpVal * 0.3)
+    local score = STATE.targetMode == "lowest_hp" and ((hpOk and hp or 100) * 1.5 + d * 0.1)
+        or STATE.targetMode == "most_threat" and (d * 0.5 - (hpOk and hp or 100) * 0.3)
         or d
-    local proxBonus = d < 5 and 500 or d < 10 and 250 or d < 15 and 100 or d < 20 and 50 or d < 30 and 20 or 0
-    return {
-        tier=tier, score=score - proxBonus, dist=d, visible=vis, aimPt=pt,
-        fighter=f, root=root, model=model, lastSeen=vis and now or 0,
-        lastKnown=root.Position, headPart=headPart
-    }
+    local proxBonus = 0
+    if d < 5 then proxBonus = 500
+    elseif d < 10 then proxBonus = 250
+    elseif d < 15 then proxBonus = 100
+    elseif d < 20 then proxBonus = 50
+    elseif d < 30 then proxBonus = 20
+    end
+    score = score - proxBonus
+    return {tier=tier, score=score, dist=d, visible=vis, aimPt=pt,
+            fighter=f, root=root, model=model, lastSeen=vis and now or 0,
+            lastKnown=root.Position, headPart=headPart}
 end
-
 local function validateFocus(now, myPos, camPos)
     if not focusedTarget then return false end
     local ft = focusedTarget
-    if not ft.root or not ft.root.Parent or isFighterDead(ft.fighter) or isFighterInvincible(ft.fighter) then
-        return false
-    end
+    if not ft.root or not ft.root.Parent or isFighterDead(ft.fighter) then return false end
     if (now - ft.lastSeen) > STATE.focusLostTime then return false end
     if (ft.root.Position - myPos).Magnitude > STATE.seekRange * 1.5 then return false end
     ft.dist = (ft.root.Position - camPos).Magnitude
-    if not ft.headPart or not ft.headPart.Parent then ft.headPart = getHeadPart(ft.model) end
+    if not ft.headPart or not ft.headPart.Parent then
+        ft.headPart = getHeadPart(ft.model)
+    end
     local vis, pt = freshLineOfSight(camPos, ft.model, ft.root, ft.headPart)
     ft.visible, ft.aimPt = vis, pt
     if vis then ft.lastSeen, ft.lastKnown = now, ft.root.Position end
-    return not (not vis and (now - ft.lastSeen) > STATE.focusDropInvis)
+    if not vis and (now - ft.lastSeen) > STATE.focusDropInvis then return false end
+    return true
 end
-
 local function acquireFocus(now, myPos, camPos)
     local me = Mechanics.LocalFighter
     if not me or type(FighterController.Objects) ~= "table" then return nil end
@@ -915,7 +972,6 @@ local function acquireFocus(now, myPos, camPos)
     end
     return best
 end
-
 local function scanMoveTarget(myPos)
     local me = Mechanics.LocalFighter
     if not me or type(FighterController.Objects) ~= "table" then return nil end
@@ -923,9 +979,9 @@ local function scanMoveTarget(myPos)
     for _, f in pairs(FighterController.Objects) do
         if f ~= me and not f.IsLocalPlayer and f:IsAlive() and not isFighterDead(f) then
             local root = rootPart(f)
-            if root then
+            if root and (root.Position - myPos).Magnitude <= STATE.seekRange then
                 local d = (root.Position - myPos).Magnitude
-                if d <= STATE.seekRange and (not best or d < bestDist) then
+                if not best or d < bestDist then
                     best, bestDist = {fighter=f, root=root, dist=d}, d
                 end
             end
@@ -933,27 +989,30 @@ local function scanMoveTarget(myPos)
     end
     return best
 end
-
 local function checkBehindThreat(myPos, now)
     local me = Mechanics.LocalFighter
     if not me or type(FighterController.Objects) ~= "table" then return nil end
-    local myLook = workspace.CurrentCamera.CFrame.LookVector * XZ
+    local camCF = workspace.CurrentCamera.CFrame
+    local myLook = camCF.LookVector * XZ
     if myLook.Magnitude < 0.01 then return nil end
     myLook = myLook.Unit
     local best, bestDist
     for _, f in pairs(FighterController.Objects) do
-        if f ~= me and not f.IsLocalPlayer and f:IsAlive() and not isFighterDead(f) and not isFighterInvincible(f) then
+        if f ~= me and not f.IsLocalPlayer and f:IsAlive() and not isFighterDead(f) then
             local root, model = rootPart(f)
             if root then
                 local toEnemy = (root.Position - myPos) * XZ
                 local d = toEnemy.Magnitude
-                if d > 0.5 and d < STATE.behindThreatRange and toEnemy.Unit:Dot(myLook) < -0.3 then
-                    if not best or d < bestDist then
-                        best, bestDist = {
-                            fighter=f, root=root, model=model, dist=d,
-                            visible=false, aimPt=root.Position, lastSeen=now,
-                            lastKnown=root.Position, tier=2, score=-100
-                        }, d
+                if d > 0.5 and d < STATE.behindThreatRange then
+                    local dir = toEnemy.Unit
+                    if dir:Dot(myLook) < -0.3 then
+                        if not best or d < bestDist then
+                            best = {fighter=f, root=root, model=model, dist=d,
+                                    visible=false, aimPt=root.Position,
+                                    lastSeen=now, lastKnown=root.Position,
+                                    tier=2, score=-100}
+                            bestDist = d
+                        end
                     end
                 end
             end
@@ -961,7 +1020,6 @@ local function checkBehindThreat(myPos, now)
     end
     return best
 end
-
 local function recordDeath(now)
     table.insert(deathTimestamps, now)
     while #deathTimestamps > 0 and now - deathTimestamps[1] > STATE.deathStreakWindow do
@@ -971,12 +1029,10 @@ local function recordDeath(now)
         protectiveModeUntil = now + STATE.protectiveDuration
         deathTimestamps = {}
         pcall(function()
-            Rayfield:Notify({
-                Title="Death Streak Detected",
+            Rayfield:Notify({Title="Death Streak Detected",
                 Content=string.format("%d deaths in %ds — defensive mode %ds",
                     STATE.deathStreakThreshold, STATE.deathStreakWindow, STATE.protectiveDuration),
-                Duration=4
-            })
+                Duration=4})
         end)
     end
 end
@@ -984,51 +1040,38 @@ end
 -- ═══ AIM ═══
 local aimInConeSince, targetAcquiredAt = 0, 0
 local aimVelYaw, aimVelPitch = 0, 0
-local overshootYaw, overshootPitch = 0, 0
-local function resetAimVel()
-    aimVelYaw, aimVelPitch = 0, 0
-    overshootYaw = math.rad(STATE.aimOvershootDeg) * (math.random() < 0.5 and -1 or 1)
-    overshootPitch = math.rad(STATE.aimOvershootDeg * 0.4) * (math.random() < 0.5 and -1 or 1)
-end
+local function resetAimVel() aimVelYaw, aimVelPitch = 0, 0 end
 
 local function aimAt(targetYaw, targetPitch, dt, now)
     local rot = CameraController.Rotation
     local curYaw, curPitch = rot.Y, rot.X
     targetPitch = math.clamp(targetPitch, -1.45, 1.45)
-
-    -- Decay human overshoot smoothly
-    local decay = math.exp(-dt * 5.5)
-    overshootYaw *= decay
-    overshootPitch *= decay
-
-    local dYaw = wrapAngle((targetYaw + overshootYaw) - curYaw)
-    local dPitch = (targetPitch + overshootPitch) - curPitch
+    local dYaw = wrapAngle(targetYaw - curYaw)
+    local dPitch = targetPitch - curPitch
     local angleErr = math.sqrt(dYaw * dYaw + dPitch * dPitch)
-
     if now < postFireFreezeUntil then
-        aimVelYaw, aimVelPitch = aimVelYaw * 0.6, aimVelPitch * 0.6
+        aimVelYaw = aimVelYaw * 0.6; aimVelPitch = aimVelPitch * 0.6
         return angleErr
     end
     if angleErr < STATE.aimDeadzone then
-        aimVelYaw, aimVelPitch = aimVelYaw * 0.85, aimVelPitch * 0.85
+        aimVelYaw = aimVelYaw * 0.85; aimVelPitch = aimVelPitch * 0.85
         if math.abs(aimVelYaw) < 0.001 then aimVelYaw = 0 end
         if math.abs(aimVelPitch) < 0.001 then aimVelPitch = 0 end
         return angleErr
     end
-
     local aYaw = STATE.aimStiffness * dYaw - STATE.aimDamping * aimVelYaw
     local aPitch = STATE.aimStiffness * dPitch - STATE.aimDamping * aimVelPitch
-    aimVelYaw += aYaw * dt
-    aimVelPitch += aPitch * dt
-
+    aimVelYaw = aimVelYaw + aYaw * dt
+    aimVelPitch = aimVelPitch + aPitch * dt
     local speed = math.sqrt(aimVelYaw * aimVelYaw + aimVelPitch * aimVelPitch)
     if STATE.maxAimVel > 0 and speed > STATE.maxAimVel then
         local s = STATE.maxAimVel / speed
-        aimVelYaw *= s; aimVelPitch *= s
+        aimVelYaw = aimVelYaw * s; aimVelPitch = aimVelPitch * s
     end
-
-    local newPitch = math.clamp(curPitch + aimVelPitch * dt, -1.45, 1.45)
-    CameraController:SetRotation(Vector2.new(newPitch, curYaw + aimVelYaw * dt))
+    local newYaw = curYaw + aimVelYaw * dt
+    local newPitch = curPitch + aimVelPitch * dt
+    newPitch = math.clamp(newPitch, -1.45, 1.45)
+    CameraController:SetRotation(Vector2.new(newPitch, newYaw))
     return angleErr
 end
 
@@ -1038,13 +1081,14 @@ local function followCameraTo(dir, dt, lerpSpeed, maxVel, levelPitch, myPos)
     if dir.Magnitude < 0.01 then return false end
     dir = dir.Unit
     if myPos and STATE.cameraWallProbe > 0 and probeWall(myPos, dir, STATE.cameraWallProbe) then
-        camWallBlocked += 1; return false
+        camWallBlocked = camWallBlocked + 1; return false
     end
     local targetYaw = math.atan2(-dir.X, -dir.Z)
     local rot = CameraController.Rotation
     local curYaw, curPitch = rot.Y, rot.X
     local dYaw = wrapAngle(targetYaw - curYaw)
-    local newYaw = curYaw + dYaw * (1 - math.exp(-lerpSpeed * dt))
+    local t = 1 - math.exp(-lerpSpeed * dt)
+    local newYaw = curYaw + dYaw * t
     if maxVel and maxVel > 0 then
         local moved = newYaw - curYaw
         local maxStep = maxVel * dt
@@ -1052,8 +1096,10 @@ local function followCameraTo(dir, dt, lerpSpeed, maxVel, levelPitch, myPos)
             newYaw = curYaw + (moved > 0 and maxStep or -maxStep)
         end
     end
-    local newPitch = levelPitch and math.abs(curPitch) > 0.03
-        and curPitch * (1 - math.clamp(dt * 1.2, 0, 1)) or curPitch
+    local newPitch = curPitch
+    if levelPitch and math.abs(curPitch) > 0.03 then
+        newPitch = curPitch * (1 - math.clamp(dt * 1.2, 0, 1))
+    end
     CameraController:SetRotation(Vector2.new(newPitch, newYaw))
     return true
 end
@@ -1063,10 +1109,15 @@ local isAiming, firingHeld, lastShotAt = false, false, 0
 local mode, nextSwitchAt, ownsKeys = "primary", 0, false
 local strafeSign, lastStrafeFlip, nextStrafeFlipAt, strafeIntensity = 1, 0, 4.0, 1.0
 local shotCounter, killCounter = 0, 0
+-- ✅ FIX: reloading/reloadStartAt moved to STATE
 local lastPos, lastPosAt, lastMoveDir, lastCombatAimed = nil, 0, nil, false
-local camFollowDir, fireGraceUntil, smoothMoveDir = nil, 0, nil
-local pausedUntil, nextPauseAt = 0, 0
-local breathPhase, lastJumpPeekAt = math.random() * 10, 0
+local camFollowDir = nil
+local fireGraceUntil = 0
+local smoothMoveDir = nil
+local pausedUntil = 0
+local nextPauseAt = 0
+local breathPhase = math.random() * 10
+local lastJumpPeekAt = 0
 
 local function setAiming(on)
     if on == isAiming then return end
@@ -1076,31 +1127,38 @@ end
 local function stopFiring()
     if firingHeld then firingHeld = false; gameCall(Mechanics.EquippedItemInput, Mechanics, "FinishShooting") end
 end
-local function getSlotIndex(f, item)
-    if not f or not f.Items or not item then return nil end
-    for i = 1, 8 do if f.Items[i] == item then return i end end
-    return nil
-end
 local function switchTo(slot, force)
     local t = tick()
     if not force and t < nextSwitchAt then return false end
     local before = Mechanics.LocalFighter and Mechanics.LocalFighter.EquippedItem
-    nextSwitchAt = t + 1.2; stopFiring(); setAiming(false); sniperState = "idle"
+    nextSwitchAt = t + 1.2; stopFiring(); setAiming(false)
+    sniperState = "idle"
     gameCall(Mechanics.LocalFighter.EquipItem, Mechanics.LocalFighter, slot)
-    weaponSwitches += 1
-    return Mechanics.LocalFighter and Mechanics.LocalFighter.EquippedItem ~= before
+    local after = Mechanics.LocalFighter and Mechanics.LocalFighter.EquippedItem
+    weaponSwitches = weaponSwitches + 1
+    if after == before then return false end
+    return true
+end
+local function getSlotIndex(f, item)
+    if not f or not f.Items or not item then return nil end
+    for i = 1, 8 do
+        if f.Items[i] == item then return i end
+    end
+    return nil
 end
 local function enforceWeaponMode(f, item, now)
     local wm = STATE.weaponMode
     if wm == "auto" then weaponLockedSlot = nil; return false end
     local targetSlot = (wm == "primary") and 1 or 2
-    if getSlotIndex(f, item) == targetSlot then weaponLockedSlot = nil; return false end
+    local slot = getSlotIndex(f, item)
+    if slot == targetSlot then weaponLockedSlot = nil; return false end
     if weaponLockedSlot == targetSlot and now < weaponLockedUntil then return false end
     if switchTo(targetSlot, true) then
-        weaponLockedSlot, weaponLockedUntil = targetSlot, now + 2.0
+        weaponLockedSlot = targetSlot
+        weaponLockedUntil = now + 2.0
         if now - lastWeaponSwitchLog > 1.0 then
             lastWeaponSwitchLog = now
-            print(string.format("[WeaponMode] Force -> slot %d (%s)", targetSlot, wm))
+            print(string.format("[WeaponMode] Force → slot %d (%s mode)", targetSlot, wm))
         end
         return true
     end
@@ -1115,27 +1173,34 @@ local function combatStep(dt, now, isOOB)
     if not f then return end
     local item = f.EquippedItem
     if not item then
-        f:EquipItem(STATE.weaponMode == "secondary" and 2 or 1)
+        local slot = STATE.weaponMode == "secondary" and 2 or 1
+        f:EquipItem(slot)
         return
     end
+
     if enforceWeaponMode(f, item, now) then return end
 
-    mode = (getSlotIndex(f, item) or 1) == 2 and "secondary" or "primary"
-    local ammo = getAmmo(item)
+    local slot = getSlotIndex(f, item) or 1
+    mode = slot == 2 and "secondary" or "primary"
 
-    if isReloading then
-        if (ammo and ammo > 0) or (now - reloadStartAt > STATE.reloadTimeout) then
-            isReloading = false
+    local ammo = getAmmo(item)
+    -- ✅ FIX: all `reloading` → `STATE.reloading`, `reloadStartAt` → `STATE.reloadStartAt`
+    if STATE.reloading then
+        if ammo and ammo > 0 then
+            STATE.reloading = false
+        elseif now - STATE.reloadStartAt > STATE.reloadTimeout then
+            STATE.reloading = false
         end
     end
 
     local canReload = true
-    if STATE.smartReload and focusedTarget and focusedTarget.visible and focusedTarget.dist < STATE.reloadSafeDist then
-        canReload = false
+    if STATE.smartReload and focusedTarget and focusedTarget.visible then
+        if focusedTarget.dist < STATE.reloadSafeDist then canReload = false end
     end
-    if not isReloading and STATE.autoReload and ammo == 0 and canReload then
+    if not STATE.reloading and STATE.autoReload and ammo == 0 and canReload then
         gameCall(Mechanics.EquippedItemInput, Mechanics, "StartReloading")
-        isReloading, reloadStartAt = true, now
+        STATE.reloading = true
+        STATE.reloadStartAt = now
         stopFiring()
     end
 
@@ -1145,15 +1210,32 @@ local function combatStep(dt, now, isOOB)
         return
     end
 
+    -- ✅ NEW: anti-teleport lock (grappler/respawn/admin TP = skip focus, don't waste blacklist)
+    if target.root and target._prevPos then
+        local moveDist = (target.root.Position - target._prevPos).Magnitude
+        if moveDist > 25 then
+            focusBlacklist[target.fighter] = now + STATE.blacklistDuration
+            focusedTarget = nil
+            return
+        end
+    end
+    target._prevPos = target.root.Position
+
     local camPos = workspace.CurrentCamera.CFrame.Position
     local prof = weaponProfile(item)
     local isSniperWeapon = item.Name == "Sniper" and STATE.sniperScopeMode
 
-    if not target.headPart or not target.headPart.Parent then target.headPart = getHeadPart(target.model) end
+    if not target.headPart or not target.headPart.Parent then
+        target.headPart = getHeadPart(target.model)
+    end
+
     local vis = freshLineOfSight(camPos, target.model, target.root, target.headPart)
     if not vis then
         stopFiring(); aimInConeSince = 0
-        if isSniperWeapon and sniperState == "ready" and (now - sniperLastVisibleAt) < STATE.sniperScopeGrace then
+        -- ✅ FIX: preserve scope progress through brief LOS loss (ready OR scoping)
+        if isSniperWeapon
+           and (sniperState == "ready" or sniperState == "scoping")
+           and (now - sniperLastVisibleAt) < STATE.sniperScopeGrace then
             return
         end
         setAiming(false); sniperState = "idle"
@@ -1161,57 +1243,73 @@ local function combatStep(dt, now, isOOB)
     end
     sniperLastVisibleAt = now
 
-    if target.lastSeen > 0 and (now - target.lastSeen) > STATE.combatDropInvis then
-        stopFiring(); setAiming(false); aimInConeSince = 0; return
+    if (now - target.lastSeen) > STATE.combatDropInvis and target.lastSeen > 0 then
+        stopFiring(); setAiming(false); aimInConeSince = 0
+        return
     end
 
     local rawAimPos, aimType = ensureAimPoint(target, camPos)
-    if not rawAimPos then stopFiring(); setAiming(false); aimInConeSince = 0; return end
+    if not rawAimPos then
+        stopFiring(); setAiming(false); aimInConeSince = 0; return
+    end
     target.lastSeen = now
 
-    -- Velocity smoothing
+    -- VELOCITY SMOOTHING
     local instVel = target.root.AssemblyLinearVelocity * XZ
-    target.velSamples = target.velSamples or {}
+    if not target.velSamples then target.velSamples = {} end
     table.insert(target.velSamples, instVel)
     while #target.velSamples > STATE.velocitySamples do table.remove(target.velSamples, 1) end
     local avgVel = Vector3.zero
-    for _, v in ipairs(target.velSamples) do avgVel += v end
-    target.smoothVel = avgVel / #target.velSamples
+    for _, v in ipairs(target.velSamples) do avgVel = avgVel + v end
+    avgVel = avgVel / #target.velSamples
+    target.smoothVel = avgVel
 
-    -- Position deadzone
+    -- POSITION DEADZONE
     if not target.smoothRawPos then
         target.smoothRawPos = rawAimPos
-    elseif (rawAimPos - target.smoothRawPos).Magnitude > STATE.positionDeadzone then
-        target.smoothRawPos = target.smoothRawPos:Lerp(rawAimPos, 1 - math.exp(-STATE.rawPosSmooth * dt))
+    else
+        local diff = (rawAimPos - target.smoothRawPos).Magnitude
+        if diff > STATE.positionDeadzone then
+            target.smoothRawPos = target.smoothRawPos:Lerp(rawAimPos, 1 - math.exp(-STATE.rawPosSmooth * dt))
+        end
     end
 
     local speed = target.smoothVel.Magnitude
     local isStationary = speed < STATE.stationaryThresh
     local velLead = Vector3.zero
     if not isStationary then
+        local isJumping = false
         local tHum = target.root.Parent and target.root.Parent:FindFirstChildOfClass("Humanoid")
-        local jumping = tHum and (tHum:GetState() == Enum.HumanoidStateType.Jumping or tHum:GetState() == Enum.HumanoidStateType.Freefall)
-        local leadScale = jumping and STATE.jumpLeadScale or 1.0
+        if tHum then
+            local st = tHum:GetState()
+            isJumping = (st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall)
+        end
+        local leadScale = isJumping and STATE.jumpLeadScale or 1.0
         local pingSec = STATE.pingCompensation and getPingSeconds(now) or 0
-        velLead = target.smoothVel * (STATE.predictiveLead + pingSec) * leadScale
+        local effectiveLead = STATE.predictiveLead + pingSec
+        velLead = target.smoothVel * effectiveLead * leadScale
     end
 
-    local projLead = not isStationary
-        and (target.smoothVel * math.clamp(target.dist / 900 * (prof.lead or 0), 0, 0.6))
-        or Vector3.zero
+    local projLead = Vector3.zero
+    if not isStationary then
+        projLead = target.smoothVel * math.clamp(target.dist / 900 * (prof.lead or 0), 0, 0.6)
+    end
     local predicted = target.smoothRawPos + velLead + projLead
 
+    -- SECOND STAGE SMOOTHING
     if not target.smoothAimPos then
         target.smoothAimPos = predicted
     else
+        local diff = (predicted - target.smoothAimPos).Magnitude
         local dz = isStationary and 0.25 or 0.1
-        if (predicted - target.smoothAimPos).Magnitude > dz then
-            local rate = isStationary and 40 or STATE.positionSmooth
-            target.smoothAimPos = target.smoothAimPos:Lerp(predicted, 1 - math.exp(-rate * dt))
+        if diff > dz then
+            local smoothRate = isStationary and 40 or STATE.positionSmooth
+            target.smoothAimPos = target.smoothAimPos:Lerp(predicted, 1 - math.exp(-smoothRate * dt))
         end
     end
 
     local aimPos = target.smoothAimPos
+
     setFilter(target.model)
     local checkHit = workspace:Raycast(camPos, aimPos - camPos, rayParams)
     if checkHit and (checkHit.Position - aimPos).Magnitude > 1.5 then
@@ -1225,108 +1323,107 @@ local function combatStep(dt, now, isOOB)
     local idealPitch = math.asin(math.clamp(dir.Y, -1, 1))
 
     if STATE.aimDriftAmp > 0 then
-        driftPhase += dt * STATE.aimDriftSpeed * 2 * math.pi
-        idealYaw += math.sin(driftPhase) * math.rad(STATE.aimDriftAmp)
-        idealPitch += math.sin(driftPhase * 1.37 + 1.5) * math.rad(STATE.aimDriftAmp * 0.6)
+        driftPhase = driftPhase + dt * STATE.aimDriftSpeed * 2 * math.pi
+        idealYaw = idealYaw + math.sin(driftPhase) * math.rad(STATE.aimDriftAmp)
+        idealPitch = idealPitch + math.sin(driftPhase * 1.37 + 1.5) * math.rad(STATE.aimDriftAmp * 0.6)
     end
 
     local angleErr = aimAt(idealYaw, idealPitch, dt, now)
     lastCombatAimed = true
     STATE.status.aim = (aimType or "body") .. ":" .. (angleErr and (angleErr > 0.4 and "turn" or "track") or "-")
 
-    -- Sniper scope
+    -- SNIPER SCOPE
     local sniperReady = false
     if isSniperWeapon then
-        if isReloading or now < sniperCooldownUntil then
+        if STATE.reloading then
             setAiming(false); sniperState = "idle"
-            STATE.status.scope = isReloading and "reload" or "cooldown"
+            sniperReady = false; STATE.status.scope = "reload"
+        elseif now < sniperCooldownUntil then
+            setAiming(false); sniperState = "idle"
+            sniperReady = false; STATE.status.scope = "cooldown"
         else
             if sniperState == "idle" or not isAiming then
-                setAiming(true); sniperState, sniperScopeStart = "scoping", now
-            elseif sniperState == "scoping" and (now - sniperScopeStart) >= STATE.sniperScopeTime then
-                sniperState = "ready"
+                setAiming(true); sniperState = "scoping"; sniperScopeStart = now
+            elseif sniperState == "scoping" then
+                local scopeTime = STATE.sniperScopeTime
+                if now - sniperScopeStart >= scopeTime then sniperState = "ready" end
             end
             if sniperState == "ready" then setAiming(true) end
             sniperReady = (sniperState == "ready")
-            STATE.status.scope = sniperState == "scoping"
-                and string.format("scoping %.1fs", math.max(0, STATE.sniperScopeTime - (now - sniperScopeStart)))
-                or sniperState
+            if sniperState == "scoping" then
+                local scopeTime = STATE.sniperScopeTime
+                STATE.status.scope = string.format("scoping %.1fs", math.max(0, scopeTime - (now - sniperScopeStart)))
+            elseif sniperState == "ready" then STATE.status.scope = "ready"
+            else STATE.status.scope = "idle" end
         end
     else
         if sniperState ~= "idle" then setAiming(false); sniperState = "idle" end
         sniperReady = true
-        if STATE.alwaysScope and not isReloading and vis then
+        STATE.status.scope = "-"
+        if STATE.alwaysScope and not STATE.reloading and vis then
             setAiming(true); STATE.status.scope = "always"
-        elseif not isReloading then
-            setAiming(prof.alwaysAim or target.dist >= 28); STATE.status.scope = "-"
+        elseif not STATE.reloading then
+            setAiming(prof.alwaysAim or target.dist >= 28)
         else
-            setAiming(false); STATE.status.scope = "-"
+            setAiming(false)
         end
     end
 
-    -- Deflect/shield check
-    local deflectBlocked = false
-    if STATE.deflectDiscipline and not prof.penetrates and target.fighter then
-        local eItem = target.fighter.EquippedItem
-        if eItem and eItem.Info and eItem.Info.DeflectDuration ~= nil then
-            local okF, fov = pcall(eItem.Get, eItem, "FOVOffset")
-            if okF and fov == 5 then deflectBlocked = true end
-        end
-    end
-    STATE.status.sense = deflectBlocked and "deflect-hold" or (isSmoked(camPos, aimPos) and "smoke" or "clear")
-    if deflectBlocked then stopFiring(); return end
-
-    -- Fire gate
-    local lookVec = workspace.CurrentCamera.CFrame.LookVector
+    -- FIRE GATE
+    local camCF = workspace.CurrentCamera.CFrame
+    local lookVec = camCF.LookVector
+    local maxDist = target.dist + 15
     local onTarget, crossMode
     if STATE.strictFireGate then
-        onTarget, crossMode = crosshairOnTarget(camPos, lookVec, target.model, aimPos, target.dist + 15)
+        onTarget, crossMode = crosshairOnTarget(camPos, lookVec, target.model, target.root, aimPos, maxDist)
     else
-        onTarget = math.acos(math.clamp(lookVec:Dot(dir), -1, 1)) < 0.06
-        crossMode = onTarget and "cone" or "miss"
+        local angle = math.acos(math.clamp(lookVec:Dot(dir), -1, 1))
+        onTarget = angle < 0.06; crossMode = onTarget and "cone" or "miss"
     end
     STATE.status.cross = crossMode or "-"
 
     if onTarget then
-        fireGateHits += 1
+        fireGateHits = fireGateHits + 1
         fireGraceUntil = now + STATE.fireHysteresis
         if aimInConeSince == 0 then aimInConeSince = now end
     else
-        fireGateMisses += 1
+        fireGateMisses = fireGateMisses + 1
         if now >= fireGraceUntil then aimInConeSince = 0 end
     end
 
     local inGrace = now < fireGraceUntil
     local settleOk = aimInConeSince > 0 and (now - aimInConeSince) >= STATE.settleTime
     local reactOk = (now - targetAcquiredAt) >= STATE.reactionDelay
-    local effectiveReactOk = (isSniperWeapon and sniperState == "ready") or reactOk
-    local baseCanFire = STATE.autoShoot and not isReloading and effectiveReactOk and sniperReady
+    local effectiveReactOk = isSniperWeapon and sniperState == "ready" and true or reactOk
+    local baseCanFire = STATE.autoShoot and not STATE.reloading and effectiveReactOk and sniperReady
 
     local style = weaponStyle(item)
     local shootInterval = prof.shootInterval or 0.10
 
     if style == "auto" then
-        if baseCanFire and (onTarget or (firingHeld and inGrace)) and settleOk then
-            if not firingHeld then firingHeld, lastShotAt = true, now - shootInterval end
+        local shouldFire = onTarget or (firingHeld and inGrace)
+        if baseCanFire and shouldFire and settleOk then
+            if not firingHeld then firingHeld = true; lastShotAt = now - shootInterval end
             if now >= lastShotAt + shootInterval then
-                lastShotAt = now; shotCounter += 1
+                lastShotAt = now; shotCounter = shotCounter + 1
                 postFireFreezeUntil = now + STATE.postFireFreeze
                 gameCall(Mechanics.EquippedItemInput, Mechanics, "StartShooting")
             end
-        elseif firingHeld then
-            stopFiring()
+        else
+            if firingHeld then stopFiring() end
         end
     elseif style == "semi" then
-        local effectiveSettle = (isSniperWeapon and sniperState == "ready") or settleOk
+        local effectiveSettle = isSniperWeapon and sniperState == "ready" and true or settleOk
         if baseCanFire and onTarget and effectiveSettle and now >= lastShotAt + shootInterval then
-            lastShotAt = now; shotCounter += 1
+            lastShotAt = now; shotCounter = shotCounter + 1
             postFireFreezeUntil = now + STATE.postFireFreeze
             gameCall(Mechanics.EquippedItemInput, Mechanics, "StartShooting")
             task.delay(0.03, function()
                 if STATE.enabled then gameCall(Mechanics.EquippedItemInput, Mechanics, "FinishShooting") end
             end)
             if isSniperWeapon then
-                sniperState = "idle"; setAiming(false)
+                sniperState = "idle"
+                setAiming(false)
                 sniperCooldownUntil = now + STATE.sniperShotCooldown
             end
         end
@@ -1338,7 +1435,6 @@ local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
 local pickWeapons = Remotes and Remotes:FindFirstChild("Replication") and Remotes.Replication:FindFirstChild("Fighter") and Remotes.Replication.Fighter:FindFirstChild("PickWeapons")
 local pickAhead = Remotes and Remotes:FindFirstChild("Duels") and Remotes.Duels:FindFirstChild("PickWeaponsAheadOfTime")
 local lastLoadoutApply = 0
-
 local function fighterData()
     local fighter = FighterController and FighterController.LocalFighter
     return type(fighter) == "table" and fighter.Data or nil
@@ -1352,21 +1448,20 @@ local function serverLoadout()
     return table.concat(parts, "|")
 end
 local function applyLoadout()
-    if not STATE.autoLoadout or os.clock() - lastLoadoutApply < 0.35 then return end
+    if not STATE.autoLoadout then return end
+    if os.clock() - lastLoadoutApply < 0.35 then return end
     local data = fighterData()
-    local remote = (type(data) == "table" and data.CanPickWeapons == true) and pickWeapons or pickAhead
+    local window = type(data) == "table" and data.CanPickWeapons == true
+    local remote = window and pickWeapons or pickAhead
     if not remote then return end
-    if remote == pickWeapons and table.concat(STATE.loadout, "|") == serverLoadout() then return end
+    if window and table.concat(STATE.loadout, "|") == serverLoadout() then return end
     lastLoadoutApply = os.clock()
     pcall(function() remote:FireServer(STATE.loadout) end)
 end
-
-local loadoutTask = task.spawn(function()
-    while true do task.wait(0.4); if STATE.enabled then applyLoadout() end end
-end)
+task.spawn(function() while true do task.wait(0.4); if STATE.enabled then applyLoadout() end end end)
 
 local prevHealth = {}
-local killTask = task.spawn(function()
+task.spawn(function()
     while true do
         task.wait(0.2)
         if FighterController and type(FighterController.Objects) == "table" then
@@ -1374,7 +1469,7 @@ local killTask = task.spawn(function()
                 if f ~= Mechanics.LocalFighter then
                     local ok, hp = pcall(f.GetHealth, f)
                     if ok and hp then
-                        if prevHealth[f] and prevHealth[f] > 0 and hp <= 0 then killCounter += 1 end
+                        if prevHealth[f] and prevHealth[f] > 0 and hp <= 0 then killCounter = killCounter + 1 end
                         prevHealth[f] = hp
                     end
                 end
@@ -1404,7 +1499,8 @@ local function tryRespawn(now)
         local btns = duel.DuelInterface and duel.DuelInterface.Buttons
         if btns and btns.IsRespawnNowVisible and btns:IsRespawnNowVisible() then
             pcall(function() btns:RespawnNowRequest() end)
-            respawnAttempts += 1; return true
+            respawnAttempts = respawnAttempts + 1
+            return true
         end
     end
     local pg = LP:FindFirstChild("PlayerGui")
@@ -1414,7 +1510,8 @@ local function tryRespawn(now)
                 local n = string.lower(gui.Name)
                 if n:find("^respawn") or n:find("respawnnow") or n:find("playagain") then
                     pcall(function() gui:Activate() end)
-                    respawnAttempts += 1; return true
+                    respawnAttempts = respawnAttempts + 1
+                    return true
                 end
             end
         end
@@ -1423,15 +1520,17 @@ local function tryRespawn(now)
 end
 
 -- ═══ MAIN LOOP ═══
-local nextOrbScan, currentOrb = 0, nil
-local conn = RunService.RenderStepped:Connect(function(dt)
+local nextOrbScan = 0
+local currentOrb = nil
+local conn
+conn = RunService.RenderStepped:Connect(function(dt)
     if not STATE.enabled then
         if ownsKeys then giveBackKeys(); ownsKeys = false end
         stopFiring(); setAiming(false); setSprint(false)
         focusedTarget, moveTarget, currentOrb = nil, nil, nil
-        lastMoveDir, smoothMoveDir, camFollowDir = nil, nil, nil
+        lastMoveDir = nil; smoothMoveDir = nil; camFollowDir = nil
         sniperState = "idle"; resetAimVel()
-        wasReady, weaponLockedSlot, currentPath = false, nil, nil
+        wasReady = false; weaponLockedSlot = nil; currentPath = nil
         return
     end
 
@@ -1445,10 +1544,10 @@ local conn = RunService.RenderStepped:Connect(function(dt)
         if ownsKeys then releaseKeys(); ownsKeys = false end
         stopFiring(); setAiming(false); setSprint(false)
         focusedTarget, moveTarget, currentOrb = nil, nil, nil
-        lastMoveDir, smoothMoveDir, camFollowDir = nil, nil, nil
+        lastMoveDir = nil; smoothMoveDir = nil; camFollowDir = nil
         sniperState = "idle"; resetAimVel()
         if wasReady then recordDeath(now) end
-        wasReady, currentPath = false, nil
+        wasReady = false; currentPath = nil
         if STATE.autoRespawn then tryRespawn(now) end
         return
     end
@@ -1456,38 +1555,56 @@ local conn = RunService.RenderStepped:Connect(function(dt)
     if not wasReady then
         respawnGraceUntil = now + STATE.respawnGraceTime
         wasReady = true
+        -- ✅ FIX: seed safe pos immediately on respawn so OOB recovery works even if spawned out
+        recordSafePos(root.Position, now)
     end
 
-    if lastHealth and hum.Health < lastHealth - 1 then
-        nextScanAt = 0
-        if math.random() < STATE.damageFlipChance then strafeSign = -strafeSign end
-    end
+    lastHealth = lastHealth or hum.Health
+    if hum.Health < lastHealth - 1 then nextScanAt = 0 end
     lastHealth = hum.Health
+
+    -- ✅ NEW: incoming damage dodge
+    local myLook = workspace.CurrentCamera.CFrame.LookVector * XZ
+    if myLook.Magnitude > 0.01 then myLook = myLook.Unit end
+    if STATE.damageDodgeEnabled and lastHealthForDodge
+       and hum.Health < lastHealthForDodge - STATE.damageDodgeThreshold then
+        if myLook.Magnitude > 0.01 then
+            local side = math.random() < 0.5 and -1 or 1
+            dodgeDir = Vector3.new(-myLook.Z, 0, myLook.X) * side
+            dodgeUntil = now + STATE.damageDodgeDuration
+            dodgeCount = dodgeCount + 1
+        end
+    end
+    lastHealthForDodge = hum.Health
 
     scanMapIncremental(root.Position, now)
 
     local isOOB = isOutOfBounds(now)
     STATE.status.oob = isOOB
     if isOOB then
-        oobEvents += 1
+        oobEvents = oobEvents + 1
         local safePos = getSafePos()
         if safePos then
             local flat = (safePos - root.Position) * XZ
             if flat.Magnitude > 0.5 then
                 local dir = flat.Unit
-                local finalDir = STATE.wallAvoid and (findClearDir(root.Position, dir, nil) or dir) or dir
+                local finalDir = dir
+                if STATE.wallAvoid then
+                    local clear = findClearDir(root.Position, dir, nil)
+                    if clear then finalDir = clear end
+                end
                 applyMove(finalDir); ownsKeys = true; lastMoveDir = finalDir
                 setSprint(true); STATE.status.move = "oob-return"
             end
         end
         focusedTarget = nil; stopFiring(); setAiming(false)
-        sniperState, STATE.status.cam, currentPath = "idle", "-", nil
+        sniperState = "idle"; STATE.status.cam = "-"; currentPath = nil
         return
     else
         recordSafePos(root.Position, now)
     end
 
-    -- Smart orb scan
+    -- SMART ORB SCAN
     if STATE.autoCollectHeal or STATE.autoCollectAmmo then
         if now >= nextOrbScan then
             nextOrbScan = now + STATE.orbScanInterval
@@ -1496,32 +1613,43 @@ local conn = RunService.RenderStepped:Connect(function(dt)
             local orbReason = "-"
             if STATE.autoCollectHeal and hpFrac < STATE.healPickupThreshold then
                 local orb = findNearestOrb(myPos, "health")
-                if orb then currentOrb, orbReason = orb, string.format("hp %.0f%%", hpFrac * 100) end
+                if orb then currentOrb = orb; orbReason = string.format("hp %.0f%%", hpFrac * 100) end
             end
             if not currentOrb and STATE.autoCollectAmmo and needsAmmo(f) then
                 local orb = findNearestOrb(myPos, "ammo")
-                if orb then currentOrb, orbReason = orb, "ammo=0" end
+                if orb then currentOrb = orb; orbReason = "ammo=0" end
             end
             if currentOrb and (not currentOrb.Parent or (currentOrb.Position - myPos).Magnitude > 80) then
-                currentOrb, orbReason = nil, "-"
+                currentOrb = nil; orbReason = "-"
             end
             STATE.status.orbReason = orbReason
         end
-    else
-        currentOrb, STATE.status.orbReason = nil, "-"
-    end
+    else currentOrb = nil; STATE.status.orbReason = "-" end
 
-    -- Behind threat
+    -- BEHIND THREAT
     local behind = checkBehindThreat(root.Position, now)
-    if behind then
-        behindThreat, STATE.status.threat = behind, "behind"
-        if focusedTarget ~= behind and now > threatOverrideCooldown and (now - lastShotAt) >= STATE.activeShootOverrideBlock then
-            if focusedTarget then focusBlacklist[focusedTarget.fighter] = now + STATE.blacklistDuration end
-            focusedTarget = behind; focusSwitches += 1
-            threatOverrideCooldown = now + STATE.threatOverrideCooldown
-            if lastFocusFighter ~= behind.fighter then
-                lastFocusFighter, targetAcquiredAt, aimInConeSince = behind.fighter, now, 0
-                resetAimVel()
+    -- ✅ FIX: don't count an enemy already focused as a threat override
+    if behind and focusedTarget and behind.fighter == focusedTarget.fighter then
+        behindThreat = nil
+        if STATE.status.threat == "behind" then STATE.status.threat = "-" end
+    elseif behind then
+        behindThreat = behind
+        STATE.status.threat = "behind"
+        if focusedTarget ~= behind and now > threatOverrideCooldown then
+            local activelyShooting = (now - lastShotAt) < STATE.activeShootOverrideBlock
+            if not activelyShooting then
+                if focusedTarget then
+                    focusBlacklist[focusedTarget.fighter] = now + STATE.blacklistDuration
+                end
+                focusedTarget = behind
+                focusSwitches = focusSwitches + 1
+                threatOverrideCooldown = now + STATE.threatOverrideCooldown
+                if lastFocusFighter ~= behind.fighter then
+                    lastFocusFighter = behind.fighter
+                    targetAcquiredAt = now
+                    aimInConeSince = 0
+                    resetAimVel()
+                end
             end
         end
     else
@@ -1529,51 +1657,58 @@ local conn = RunService.RenderStepped:Connect(function(dt)
         if STATE.status.threat == "behind" then STATE.status.threat = "-" end
     end
 
-    -- Target scan
+    -- TARGET SCAN
     if now >= nextScanAt then
         nextScanAt = now + STATE.scanInterval
-        local camPos, myPos = workspace.CurrentCamera.CFrame.Position, root.Position
-        scanCount += 1
+        local camPos = workspace.CurrentCamera.CFrame.Position
+        local myPos = root.Position
+        scanCount = scanCount + 1
         if not validateFocus(now, myPos, camPos) then
             if focusedTarget then
                 focusBlacklist[focusedTarget.fighter] = now + STATE.blacklistDuration
-                focusSwitches += 1; focusedTarget = nil; sniperState = "idle"; resetAimVel()
+                focusSwitches = focusSwitches + 1
+                focusedTarget = nil; sniperState = "idle"; resetAimVel()
             end
             local newFocus = acquireFocus(now, myPos, camPos)
             if newFocus then
-                focusedTarget = newFocus; scanHits += 1
+                focusedTarget = newFocus
+                scanHits = scanHits + 1
                 if lastFocusFighter ~= newFocus.fighter then
-                    lastFocusFighter, targetAcquiredAt, aimInConeSince = newFocus.fighter, now, 0
-                    resetAimVel()
+                    lastFocusFighter = newFocus.fighter
+                    targetAcquiredAt = now; aimInConeSince = 0; resetAimVel()
                 end
             end
         else
             local cand = acquireFocus(now, myPos, camPos)
             if cand and cand.fighter ~= focusedTarget.fighter and cand.tier < 2 and not focusedTarget.visible then
                 focusBlacklist[focusedTarget.fighter] = now + STATE.blacklistDuration
-                focusSwitches += 1; focusedTarget = cand; scanHits += 1
+                focusSwitches = focusSwitches + 1
+                focusedTarget = cand
+                scanHits = scanHits + 1
                 if lastFocusFighter ~= cand.fighter then
-                    lastFocusFighter, targetAcquiredAt, aimInConeSince = cand.fighter, now, 0
-                    resetAimVel()
+                    lastFocusFighter = cand.fighter
+                    targetAcquiredAt = now; aimInConeSince = 0; resetAimVel()
                 end
             end
         end
         moveTarget = scanMoveTarget(myPos)
     end
 
-    -- Stuck recovery
+    -- STUCK RECOVERY
     if now - lastPosAt > 0.6 then
-        if lastPos and ownsKeys and (root.Position - lastPos).Magnitude < 0.7 then
-            stuckCount += 1; strafeSign = -strafeSign
-            if stuckCount >= 2 then tryJump() end
-            if STATE.stuckAngleReroll and stuckCount >= 4 and focusedTarget then
-                focusBlacklist[focusedTarget.fighter] = now + 8
-                focusedTarget = nil; stuckCount = 0
-                strafeIntensity = 0.5 + math.random() * 0.5
-                breathPhase = math.random() * 10; currentPath = nil
-            end
-        else
-            stuckCount = 0
+        if lastPos and ownsKeys then
+            if (root.Position - lastPos).Magnitude < 0.7 then
+                stuckCount = stuckCount + 1
+                strafeSign = -strafeSign
+                if STATE.stuckJump and stuckCount >= 2 then tryJump(); stuckCount = 0 end
+                if STATE.stuckAngleReroll and stuckCount >= 4 and focusedTarget then
+                    focusBlacklist[focusedTarget.fighter] = now + 8
+                    focusedTarget = nil; stuckCount = 0
+                    strafeIntensity = 0.5 + math.random() * 0.5
+                    breathPhase = math.random() * 10
+                    currentPath = nil
+                end
+            else stuckCount = 0 end
         end
         lastPos, lastPosAt = root.Position, now
     end
@@ -1582,12 +1717,13 @@ local conn = RunService.RenderStepped:Connect(function(dt)
     local inGrace = now < respawnGraceUntil
     local allowChase = not inProtective and not inGrace
 
+    -- MOVEMENT
     local goalPos, label, shouldSprint = nil, "none", false
     camFollowDir = nil
     local pureGoalDir = nil
 
     if currentOrb and currentOrb.Parent then
-        goalPos, label, shouldSprint = currentOrb.Position, "orb", STATE.autoSprint
+        goalPos = currentOrb.Position; label = "orb"; shouldSprint = STATE.autoSprint
     elseif focusedTarget then
         goalPos = focusedTarget.visible and focusedTarget.root.Position or focusedTarget.lastKnown or focusedTarget.root.Position
     elseif moveTarget then
@@ -1595,6 +1731,7 @@ local conn = RunService.RenderStepped:Connect(function(dt)
     end
 
     updatePath(root.Position, goalPos, now)
+
     lastMoveDir = nil
     local moveApplied = false
 
@@ -1606,100 +1743,118 @@ local conn = RunService.RenderStepped:Connect(function(dt)
             pureGoalDir = toGoal
 
             if now - lastStrafeFlip > nextStrafeFlipAt then
-                strafeSign = -strafeSign; lastStrafeFlip = now
+                strafeSign = -strafeSign
+                lastStrafeFlip = now
                 nextStrafeFlipAt = STATE.strafeFlipMin + math.random() * (STATE.strafeFlipMax - STATE.strafeFlipMin)
                 strafeIntensity = 0.5 + math.random() * 0.5
                 breathPhase = math.random() * 10
             end
 
-            local breath = STATE.variableSpeed and (0.7 + 0.3 * math.sin(now * 0.9 + breathPhase)) or 1.0
+            local breath = STATE.variableSpeed
+                and (0.7 + 0.3 * math.sin(now * 0.9 + breathPhase)) or 1.0
             local perp = Vector3.new(-toGoal.Z, 0, toGoal.X) * strafeSign * strafeIntensity * breath
 
             local prof = weaponProfile(f.EquippedItem)
             local rmin, rmax = prof.min or 8, prof.max or 48
             local chaseMax = rmax * STATE.chaseRange
+
             local hpFrac = hum.Health / math.max(hum.MaxHealth, 1)
             local shouldRetreat = (hpFrac < STATE.retreatHP) and focusedTarget and focusedTarget.dist < 35
 
-            local desiredMove, usePathNow = nil, false
-            if currentOrb then
-                desiredMove = toGoal
+            local desiredMove
+            local usePathNow = false
+            if currentOrb then desiredMove = toGoal
             elseif shouldRetreat then
-                desiredMove, label, shouldSprint = -toGoal * 1.0 + perp * 0.3, "retreat", STATE.autoSprint
+                desiredMove = -toGoal * 1.0 + perp * 0.3
+                label = "retreat"; shouldSprint = STATE.autoSprint
             elseif dist > chaseMax then
                 if allowChase then
-                    if STATE.mapScanEnabled and STATE.mapUseForPathing and map.scanComplete
-                       and probeWall(root.Position, toGoal, STATE.mapDirectThreshold, nil) then
-                        local wp = getNextWaypoint(root.Position)
-                        if wp then
-                            local wpDiff = (wp - root.Position) * XZ
-                            if wpDiff.Magnitude > 0.5 then
-                                desiredMove, label, shouldSprint, usePathNow = wpDiff.Unit * STATE.chaseFactor + perp * 0.15, "path", STATE.autoSprint, true
+                    if STATE.mapScanEnabled and STATE.mapUseForPathing and map.scanComplete then
+                        -- ✅ FIX: floor direct threshold at 1.5× cell size to avoid meaningless values
+                        local directThresh = math.max(STATE.mapDirectThreshold, map.cellSize * 1.5)
+                        local blockedDirect = probeWall(root.Position, toGoal, directThresh, nil)
+                        if blockedDirect then
+                            local wp = getNextWaypoint(root.Position)
+                            if wp then
+                                local wpDiff = (wp - root.Position) * XZ
+                                if wpDiff.Magnitude > 0.5 then
+                                    desiredMove = wpDiff.Unit * STATE.chaseFactor + perp * 0.15
+                                    label = "path"; shouldSprint = STATE.autoSprint
+                                    usePathNow = true
+                                end
                             end
                         end
                     end
                     if not usePathNow then
-                        desiredMove, label, shouldSprint = toGoal * STATE.chaseFactor + perp * 0.25, "chase", STATE.autoSprint
+                        desiredMove = toGoal * STATE.chaseFactor + perp * 0.25
+                        label = "chase"; shouldSprint = STATE.autoSprint
                     end
                 else
-                    desiredMove, label = perp * 1.5, inProtective and "defensive" or "grace-strafe"
+                    desiredMove = perp * 1.5
+                    label = inProtective and "defensive" or "grace-strafe"
                 end
             elseif dist < rmin then
-                desiredMove, label = -toGoal * 0.7 + perp * 0.7, "backoff"
-            else
-                desiredMove, label = perp, "strafe"
-            end
-
-            local hazEsc = findHazardEscape(root.Position)
-            if hazEsc then
-                desiredMove, label = hazEsc, "evade-haz"
-            end
+                desiredMove = -toGoal * 0.7 + perp * 0.7; label = "backoff"
+            else desiredMove = perp; label = "strafe" end
 
             if STATE.naturalPause and label == "strafe" and not inProtective then
                 if now > nextPauseAt then
                     nextPauseAt = now + 0.6 + math.random() * 1.8
                     pausedUntil = now + 0.15 + math.random() * 0.25
                 end
-                if now < pausedUntil then desiredMove, label = Vector3.zero, "paused" end
-            end
-
-            if shouldSprint and dist > 25 and allowChase then
-                tryBhop(root.Position, desiredMove)
-                if STATE.autoSlide and dist < 60 and os.clock() - lastSlideAt > 2.5 then
-                    trySlide(root.Position, desiredMove)
+                if now < pausedUntil then
+                    desiredMove = Vector3.zero; label = "paused"
                 end
             end
-            if STATE.autoSlideStrafe and slideActive then desiredMove, label = perp, "slide-strafe" end
-            if STATE.autoJumpPeek and focusedTarget and focusedTarget.root and (now - lastJumpPeekAt) > 2.5
-               and (focusedTarget.root.Position.Y - root.Position.Y) > 6 and tryJump() then
-                lastJumpPeekAt = now
+
+            if STATE.autoBhop and shouldSprint and dist > 25 and allowChase then tryBhop() end
+            if STATE.autoSlide and shouldSprint and dist > 25 and dist < 60 and allowChase then
+                if os.clock() - lastSlideAt > 2.5 then trySlide() end
+            end
+            if STATE.autoSlideStrafe and slideActive then
+                desiredMove = perp; label = "slide-strafe"
+            end
+
+            -- ✅ NEW: incoming damage dodge (highest priority over strafe/slide)
+            if now < dodgeUntil and dodgeDir then
+                desiredMove = dodgeDir * 1.5
+                label = "dodge"
+            end
+
+            if STATE.autoJumpPeek and focusedTarget and focusedTarget.root
+               and (now - lastJumpPeekAt) > 2.5
+               and (focusedTarget.root.Position.Y - root.Position.Y) > 6 then
+                if tryJump() then lastJumpPeekAt = now end
             end
 
             if STATE.autoStrafe and desiredMove.Magnitude > 0.05 then
                 local exclude = currentOrb or (focusedTarget and focusedTarget.model) or (moveTarget and moveTarget.root.Parent)
                 local finalDir = desiredMove.Unit
-                if STATE.wallAvoid and not usePathNow then
+                if STATE.wallAvoid and not usePathNow and label ~= "dodge" then
                     local clear = findClearDir(root.Position, desiredMove.Unit, exclude)
-                    if clear then
-                        finalDir = clear
+                    if clear then finalDir = clear
                     else
-                        wallBlockedCount += 1
+                        wallBlockedCount = wallBlockedCount + 1
                         local perpClear = findClearDir(root.Position, perp, exclude)
-                        if perpClear then finalDir, label = perpClear, "wall-slide"
-                        else finalDir, label = nil, "blocked" end
+                        if perpClear then finalDir = perpClear; label = "wall-slide"
+                        else finalDir = nil; label = "blocked" end
                     end
                 end
                 if finalDir then
-                    smoothMoveDir = smoothMoveDir
-                        and smoothMoveDir:Lerp(finalDir, 1 - math.exp(-STATE.moveTransition * dt))
-                        or finalDir
-                    if smoothMoveDir.Magnitude > 0.01 then smoothMoveDir = smoothMoveDir.Unit end
+                    if not smoothMoveDir then smoothMoveDir = finalDir
+                    else
+                        smoothMoveDir = smoothMoveDir:Lerp(finalDir, 1 - math.exp(-STATE.moveTransition * dt))
+                        if smoothMoveDir.Magnitude > 0.01 then smoothMoveDir = smoothMoveDir.Unit
+                        else smoothMoveDir = finalDir end
+                    end
                     applyMove(smoothMoveDir)
-                    ownsKeys, lastMoveDir, moveApplied = true, smoothMoveDir, true
+                    ownsKeys = true
+                    lastMoveDir = smoothMoveDir
+                    moveApplied = true
                 end
                 STATE.status.move = label
             else
-                STATE.status.move, smoothMoveDir = "none", nil
+                STATE.status.move = "none"; smoothMoveDir = nil
             end
 
             if (label == "chase" or label == "orb" or label == "path") and pureGoalDir then
@@ -1707,11 +1862,11 @@ local conn = RunService.RenderStepped:Connect(function(dt)
             end
         end
     elseif ownsKeys then
-        giveBackKeys(); ownsKeys, STATE.status.move, smoothMoveDir = false, "none", nil
+        giveBackKeys(); ownsKeys = false; STATE.status.move = "none"; smoothMoveDir = nil
     end
 
     if not moveApplied and ownsKeys and not (goalPos and (goalPos - root.Position).Magnitude > 0.1) then
-        releaseKeys(); ownsKeys, smoothMoveDir = false, nil
+        releaseKeys(); ownsKeys = false; smoothMoveDir = nil
     end
 
     setSprint(shouldSprint)
@@ -1720,31 +1875,32 @@ local conn = RunService.RenderStepped:Connect(function(dt)
     local camMode = "-"
     if not lastCombatAimed then
         if STATE.followMovement and camFollowDir then
-            camMode = followCameraTo(camFollowDir, dt, STATE.moveCamSpeed, STATE.moveCamVel, STATE.levelPitch, root.Position)
-                and "follow-move" or "wall-blocked"
+            camMode = followCameraTo(camFollowDir, dt, STATE.moveCamSpeed, STATE.moveCamVel,
+                STATE.levelPitch, root.Position) and "follow-move" or "wall-blocked"
         end
-    else
-        camMode = "combat"
-    end
+    else camMode = "combat" end
 
     STATE.status.focus = focusedTarget and fighterPlayerName(focusedTarget.fighter) or "-"
     STATE.status.dist = focusedTarget and focusedTarget.dist or 0
     STATE.status.shots, STATE.status.kills = shotCounter, killCounter
-    STATE.status.mode, STATE.status.reloading = mode, isReloading
+    STATE.status.mode, STATE.status.reloading = mode, STATE.reloading
     STATE.status.sprint, STATE.status.cam = shouldSprint, camMode
     STATE.status.orbs = orbCollected
     STATE.status.deaths = #deathTimestamps
     STATE.status.protective = inProtective
     STATE.status.grace = math.max(0, respawnGraceUntil - now)
     STATE.status.ping = math.floor(getPingSeconds(now) * 1000)
-    STATE.status.weaponLock = STATE.weaponMode ~= "auto"
-        and string.format("%s->slot%s", STATE.weaponMode, weaponLockedSlot and tostring(weaponLockedSlot) or "auto")
-        or "-"
+    if STATE.weaponMode ~= "auto" then
+        STATE.status.weaponLock = string.format("%s→slot%s", STATE.weaponMode,
+            weaponLockedSlot and tostring(weaponLockedSlot) or "auto")
+    else
+        STATE.status.weaponLock = "-"
+    end
     STATE.status.path = currentPath and string.format("%d wp @%d", #currentPath, pathIndex) or "-"
 end)
 
 -- ORB TOUCH PICKUP
-local orbTask = task.spawn(function()
+task.spawn(function()
     while true do
         task.wait(0.1)
         if STATE.enabled and (STATE.autoCollectHeal or STATE.autoCollectAmmo) then
@@ -1755,15 +1911,26 @@ local orbTask = task.spawn(function()
                         local model = d:FindFirstChildOfClass("Model")
                         if model then
                             local n = model.Name
-                            local shouldPick = (n == "Health" and STATE.autoCollectHeal and (hum.Health / math.max(hum.MaxHealth, 1)) < STATE.healPickupThreshold)
-                                or ((n == "Ammo" or n == "AmmoBalanced") and STATE.autoCollectAmmo and needsAmmo(Mechanics.LocalFighter))
+                            local isHealth = n == "Health"
+                            local isAmmo = n == "Ammo" or n == "AmmoBalanced"
+                            local shouldPick = false
+                            if isHealth and STATE.autoCollectHeal then
+                                local hpFrac = hum.Health / math.max(hum.MaxHealth, 1)
+                                if hpFrac < STATE.healPickupThreshold then shouldPick = true end
+                            elseif isAmmo and STATE.autoCollectAmmo then
+                                local f = Mechanics.LocalFighter
+                                if f and needsAmmo(f) then shouldPick = true end
+                            end
                             if shouldPick and (d.Position - root.Position).Magnitude < 8 then
+                                -- ✅ FIX: only count on successful pickup
+                                local didPick = false
                                 if typeof(firetouchinterest) == "function" then
-                                    pcall(firetouchinterest, root, d, 0)
+                                    local ok1 = pcall(firetouchinterest, root, d, 0)
                                     task.wait()
-                                    pcall(firetouchinterest, root, d, 1)
+                                    local ok2 = pcall(firetouchinterest, root, d, 1)
+                                    didPick = ok1 and ok2
                                 end
-                                orbCollected += 1
+                                if didPick then orbCollected = orbCollected + 1 end
                             end
                         end
                     end
@@ -1777,86 +1944,350 @@ end)
 local Window = Rayfield:CreateWindow({
     Name = "Rivals • FFA Auto-Kill",
     LoadingTitle = "Rivals FFA Automation",
-    LoadingSubtitle = "v21",
+    LoadingSubtitle = "v20.1",
     ConfigurationSaving = {Enabled = false},
     KeySystem = false,
 })
 
+-- ✅ FIX: only apply legit preset on toggle-ON; preserve user sliders when toggled OFF
 local function applyLegit(on)
-    STATE.aimStiffness = on and 100.0 or 300.0
-    STATE.aimDamping   = on and 20.0 or 35.0
-    STATE.maxAimVel    = on and 3.0 or 12.0
-    STATE.settleTime   = on and 0.10 or 0.0
-    STATE.reactionDelay = on and 0.18 or 0.0
-    STATE.aimOvershootDeg = on and 1.2 or 0.0
+    if on then
+        STATE.aimStiffness  = 100.0
+        STATE.aimDamping    = 20.0
+        STATE.maxAimVel     = 3.0
+        STATE.settleTime    = 0.10
+        STATE.reactionDelay = 0.18
+    end
 end
 
 local MainTab = Window:CreateTab("Main", 4483362458)
 MainTab:CreateSection("Core")
-MainTab:CreateToggle({Name="Enable FFA Auto-Kill", CurrentValue=false, Flag="FFA_AutoKill", Callback=function(v) STATE.enabled=v end})
-MainTab:CreateToggle({Name="Legit Mode", CurrentValue=true, Flag="LegitMode", Callback=function(v) applyLegit(v) end})
+MainTab:CreateToggle({Name="Enable FFA Auto-Kill", CurrentValue=false, Flag="FFA_AutoKill",
+    Callback=function(v) STATE.enabled=v end})
+MainTab:CreateToggle({Name="Legit Mode", CurrentValue=true, Flag="LegitMode",
+    Callback=function(v) applyLegit(v) end})
 
 MainTab:CreateSection("Weapon Mode (NO AUTO-SWITCH)")
-MainTab:CreateDropdown({
-    Name="Weapon Usage", Options={"auto","primary","secondary"}, CurrentOption="auto", Flag="WeaponMode",
-    Callback=function(o) STATE.weaponMode = unwrapOption(o, "auto"); weaponLockedSlot = nil end
-})
-MainTab:CreateToggle({Name="Smart Reload", CurrentValue=true, Flag="SmartReload", Callback=function(v) STATE.smartReload=v end})
-MainTab:CreateSlider({Name="Safe Reload Distance", Range={10,100}, Increment=5, Suffix=" studs", CurrentValue=40, Flag="ReloadSafeDist", Callback=function(v) STATE.reloadSafeDist=v end})
+MainTab:CreateDropdown({Name="Weapon Usage",
+    Info="primary = always slot 1. secondary = always slot 2. auto = use what's equipped (NO auto-switching).",
+    Options={"auto","primary","secondary"},
+    CurrentOption="auto", Flag="WeaponMode",
+    Callback=function(o)
+        STATE.weaponMode = o
+        weaponLockedSlot = nil
+        print("[WeaponMode] Changed to:", o)
+    end})
+MainTab:CreateToggle({Name="Smart Reload", CurrentValue=true, Flag="SmartReload",
+    Callback=function(v) STATE.smartReload=v end})
+MainTab:CreateSlider({Name="Safe Reload Distance", Range={10,100}, Increment=5, Suffix=" studs",
+    CurrentValue=40, Flag="ReloadSafeDist",
+    Callback=function(v) STATE.reloadSafeDist=v end})
 
-MainTab:CreateSection("Game Sense")
-MainTab:CreateToggle({Name="Respect Smoke Clouds", CurrentValue=true, Flag="RespectSmoke", Callback=function(v) STATE.respectSmoke=v end})
-MainTab:CreateToggle({Name="Skip Invincible Targets", CurrentValue=true, Flag="SkipInvincible", Callback=function(v) STATE.skipInvincible=v end})
-MainTab:CreateToggle({Name="Deflect / Shield Discipline", CurrentValue=true, Flag="DeflectDiscipline", Callback=function(v) STATE.deflectDiscipline=v end})
-MainTab:CreateToggle({Name="Hazard Avoidance", CurrentValue=true, Flag="HazardAvoid", Callback=function(v) STATE.hazardAvoidance=v end})
-MainTab:CreateSlider({Name="Overshoot Angle", Range={0,4}, Increment=0.1, Suffix=" deg", CurrentValue=1.2, Flag="OvershootDeg", Callback=function(v) STATE.aimOvershootDeg=v end})
+MainTab:CreateSection("Map Scan Pathfinding")
+MainTab:CreateToggle({Name="Enable Map Scan", CurrentValue=true, Flag="MapScan",
+    Callback=function(v)
+        STATE.mapScanEnabled=v
+        if not v then currentPath = nil; map.scanComplete = false end
+    end})
+MainTab:CreateToggle({Name="Use Map for Pathing", CurrentValue=true, Flag="MapUsePath",
+    Callback=function(v) STATE.mapUseForPathing=v; currentPath = nil end})
+MainTab:CreateSlider({Name="Map Size (cells)", Range={10,30}, Increment=1,
+    CurrentValue=20, Flag="MapSize", Callback=function(v) STATE.mapSize=v end})
+MainTab:CreateSlider({Name="Map Cell Size", Range={1.5,4}, Increment=0.25, Suffix=" studs",
+    CurrentValue=3.0, Flag="MapCellSize",
+    Callback=function(v) STATE.mapCellSize=v end})
+MainTab:CreateSlider({Name="Map Rescan Interval", Range={0.5,5}, Increment=0.25, Suffix=" s",
+    CurrentValue=2.0, Flag="MapScanInt",
+    Callback=function(v) STATE.mapScanInterval=v end})
+MainTab:CreateSlider({Name="Cells Per Frame", Range={5,40}, Increment=1,
+    CurrentValue=20, Flag="MapCellsFrame",
+    Callback=function(v) STATE.mapCellsPerFrame=v end})
+MainTab:CreateSlider({Name="Direct Threshold",
+    Info="Use pathfinding if direct line has wall > this far away (floored at 1.5× cell size)",
+    Range={3,30}, Increment=1, Suffix=" studs",
+    CurrentValue=6, Flag="MapDirectThresh",
+    Callback=function(v) STATE.mapDirectThreshold=v end})
+
+MainTab:CreateSection("Head Aim")
+MainTab:CreateToggle({Name="Aim at Head", CurrentValue=true, Flag="HeadAim",
+    Callback=function(v) STATE.headAim=v end})
+
+MainTab:CreateSection("Sniper (Stays Equipped)")
+MainTab:CreateToggle({Name="Sniper Scope Mode", CurrentValue=true, Flag="SniperScope",
+    Callback=function(v) STATE.sniperScopeMode=v end})
+MainTab:CreateSlider({Name="Sniper Scope Time",
+    Info="How long scope-in animation must complete before firing",
+    Range={0.5,2.5}, Increment=0.1, Suffix=" s",
+    CurrentValue=1.2, Flag="ScopeTime",
+    Callback=function(v) STATE.sniperScopeTime=v end})
+MainTab:CreateSlider({Name="Scope Grace Time", Range={0,1.5}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.5, Flag="ScopeGrace",
+    Callback=function(v) STATE.sniperScopeGrace=v end})
+MainTab:CreateSlider({Name="Post-Shot Cooldown", Range={0,1}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.2, Flag="ShotCooldown",
+    Callback=function(v) STATE.sniperShotCooldown=v end})
 
 MainTab:CreateSection("Aim (Anti-Shake)")
-MainTab:CreateSlider({Name="Aim Stiffness", Range={20,400}, Increment=5, CurrentValue=100, Flag="AimStiffness", Callback=function(v) STATE.aimStiffness=v end})
-MainTab:CreateSlider({Name="Aim Damping", Range={5,60}, Increment=1, CurrentValue=20, Flag="AimDamping", Callback=function(v) STATE.aimDamping=v end})
-MainTab:CreateSlider({Name="Max Angular Velocity", Range={0.5,15}, Increment=0.1, Suffix=" rad/s", CurrentValue=3.0, Flag="MaxAimVel", Callback=function(v) STATE.maxAimVel=v end})
-MainTab:CreateSlider({Name="Aim Deadzone", Range={0,0.02}, Increment=0.001, CurrentValue=0.005, Flag="AimDeadzone", Callback=function(v) STATE.aimDeadzone=v end})
-MainTab:CreateSlider({Name="Position Deadzone", Range={0,2}, Increment=0.1, Suffix=" studs", CurrentValue=0.4, Flag="PosDeadzone", Callback=function(v) STATE.positionDeadzone=v end})
-MainTab:CreateSlider({Name="Post-Fire Freeze", Range={0,0.3}, Increment=0.01, Suffix=" s", CurrentValue=0.10, Flag="PostFireFreeze", Callback=function(v) STATE.postFireFreeze=v end})
-MainTab:CreateSlider({Name="Settle Time", Range={0,0.6}, Increment=0.01, Suffix=" s", CurrentValue=0.10, Flag="SettleTime", Callback=function(v) STATE.settleTime=v end})
-MainTab:CreateSlider({Name="Reaction Delay", Range={0,1.5}, Increment=0.05, Suffix=" s", CurrentValue=0.18, Flag="ReactionDelay", Callback=function(v) STATE.reactionDelay=v end})
+MainTab:CreateSlider({Name="Aim Stiffness", Range={20,400}, Increment=5,
+    CurrentValue=100, Flag="AimStiffness", Callback=function(v) STATE.aimStiffness=v end})
+MainTab:CreateSlider({Name="Aim Damping", Range={5,60}, Increment=1,
+    CurrentValue=20, Flag="AimDamping", Callback=function(v) STATE.aimDamping=v end})
+MainTab:CreateSlider({Name="Max Angular Velocity", Range={0.5,15}, Increment=0.1,
+    Suffix=" rad/s", CurrentValue=3.0, Flag="MaxAimVel",
+    Callback=function(v) STATE.maxAimVel=v end})
+MainTab:CreateSlider({Name="Aim Deadzone",
+    Info="Ignore aim corrections below this angle (kills shake)",
+    Range={0,0.02}, Increment=0.001, CurrentValue=0.005, Flag="AimDeadzone",
+    Callback=function(v) STATE.aimDeadzone=v end})
+MainTab:CreateSlider({Name="Position Deadzone",
+    Info="Ignore position changes below this (studs) — main shake killer",
+    Range={0,2}, Increment=0.1, Suffix=" studs",
+    CurrentValue=0.4, Flag="PosDeadzone",
+    Callback=function(v) STATE.positionDeadzone=v end})
+MainTab:CreateSlider({Name="Post-Fire Freeze", Range={0,0.3}, Increment=0.01, Suffix=" s",
+    CurrentValue=0.10, Flag="PostFireFreeze",
+    Callback=function(v) STATE.postFireFreeze=v end})
+MainTab:CreateSlider({Name="Raw Position Smooth", Range={10,100}, Increment=5,
+    CurrentValue=30, Flag="RawPosSmooth",
+    Callback=function(v) STATE.rawPosSmooth=v end})
+MainTab:CreateSlider({Name="Position Smooth", Range={5,100}, Increment=1,
+    CurrentValue=15, Flag="PosSmooth", Callback=function(v) STATE.positionSmooth=v end})
+MainTab:CreateSlider({Name="Velocity Smooth", Range={5,80}, Increment=1,
+    CurrentValue=25, Flag="VelSmooth", Callback=function(v) STATE.velocitySmooth=v end})
+MainTab:CreateSlider({Name="Velocity Samples", Range={1,20}, Increment=1,
+    CurrentValue=8, Flag="VelSamples", Callback=function(v) STATE.velocitySamples=v end})
+MainTab:CreateSlider({Name="Stationary Threshold", Range={0,5}, Increment=0.1, Suffix=" studs/s",
+    CurrentValue=2.0, Flag="StatThresh",
+    Callback=function(v) STATE.stationaryThresh=v end})
+MainTab:CreateToggle({Name="Ping Compensation", CurrentValue=true, Flag="PingComp",
+    Callback=function(v) STATE.pingCompensation=v end})
+MainTab:CreateSlider({Name="Predictive Lead", Range={0,0.3}, Increment=0.01, Suffix=" s",
+    CurrentValue=0.06, Flag="PredictiveLead",
+    Callback=function(v) STATE.predictiveLead=v end})
+MainTab:CreateSlider({Name="Jump Lead Scale", Range={0,1}, Increment=0.05,
+    CurrentValue=0.6, Flag="JumpLeadScale",
+    Callback=function(v) STATE.jumpLeadScale=v end})
+MainTab:CreateSlider({Name="Settle Time", Range={0,0.6}, Increment=0.01, Suffix=" s",
+    CurrentValue=0.10, Flag="SettleTime", Callback=function(v) STATE.settleTime=v end})
+MainTab:CreateSlider({Name="Reaction Delay", Range={0,1.5}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.18, Flag="ReactionDelay",
+    Callback=function(v) STATE.reactionDelay=v end})
 
-MainTab:CreateSection("Fire Gate & Protection")
-MainTab:CreateToggle({Name="Strict Fire Gate", CurrentValue=true, Flag="StrictGate", Callback=function(v) STATE.strictFireGate=v end})
-MainTab:CreateSlider({Name="Crosshair Tolerance", Range={0,6}, Increment=0.1, Suffix=" studs", CurrentValue=1.2, Flag="CrosshairTol", Callback=function(v) STATE.crosshairTol=v end})
-MainTab:CreateSlider({Name="Fire Hysteresis", Range={0,1}, Increment=0.05, Suffix=" s", CurrentValue=0.25, Flag="FireHyst", Callback=function(v) STATE.fireHysteresis=v end})
-MainTab:CreateSlider({Name="Threat Override Cooldown", Range={0.1,2}, Increment=0.05, Suffix=" s", CurrentValue=0.4, Flag="ThreatCD", Callback=function(v) STATE.threatOverrideCooldown=v end})
-MainTab:CreateSlider({Name="Active Shoot Override Block", Range={0,3}, Increment=0.1, Suffix=" s", CurrentValue=1.2, Flag="ShootBlock", Callback=function(v) STATE.activeShootOverrideBlock=v end})
+MainTab:CreateSection("Humanization Drift (optional)")
+MainTab:CreateSlider({Name="Aim Drift Amplitude", Range={0,1}, Increment=0.05,
+    CurrentValue=0, Flag="DriftAmp", Callback=function(v) STATE.aimDriftAmp=v end})
+MainTab:CreateSlider({Name="Aim Drift Speed", Range={0.1,1}, Increment=0.05,
+    CurrentValue=0.3, Flag="DriftSpeed", Callback=function(v) STATE.aimDriftSpeed=v end})
 
-MainTab:CreateSection("Movement & Targeting")
-MainTab:CreateDropdown({
-    Name="Target Priority", Options={"nearest","lowest_hp","most_threat"}, CurrentOption="nearest", Flag="TargetMode",
-    Callback=function(o) STATE.targetMode = unwrapOption(o, "nearest") end
-})
-MainTab:CreateSlider({Name="Move Transition Speed", Range={1,40}, Increment=1, CurrentValue=5, Flag="MoveTransition", Callback=function(v) STATE.moveTransition=v end})
-MainTab:CreateToggle({Name="Auto Sprint", CurrentValue=true, Flag="AutoSprint", Callback=function(v) STATE.autoSprint=v end})
-MainTab:CreateToggle({Name="Auto Slide", CurrentValue=true, Flag="AutoSlide", Callback=function(v) STATE.autoSlide=v end})
-MainTab:CreateToggle({Name="Bunny Hop", CurrentValue=true, Flag="AutoBhop", Callback=function(v) STATE.autoBhop=v end})
-MainTab:CreateToggle({Name="Enable Map Scan", CurrentValue=true, Flag="MapScan", Callback=function(v) STATE.mapScanEnabled=v; if not v then currentPath=nil; map.scanComplete=false end end})
-MainTab:CreateToggle({Name="Use Map for Pathing", CurrentValue=true, Flag="MapUsePath", Callback=function(v) STATE.mapUseForPathing=v; currentPath=nil end})
+MainTab:CreateSection("Damage Dodge")
+MainTab:CreateToggle({Name="Enable Damage Dodge", CurrentValue=true, Flag="DamageDodge",
+    Callback=function(v) STATE.damageDodgeEnabled=v end})
+MainTab:CreateSlider({Name="Dodge HP Threshold", Range={1,15}, Increment=1, Suffix=" hp",
+    CurrentValue=4, Flag="DodgeHP",
+    Callback=function(v) STATE.damageDodgeThreshold=v end})
+MainTab:CreateSlider({Name="Dodge Duration", Range={0.1,1}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.4, Flag="DodgeDur",
+    Callback=function(v) STATE.damageDodgeDuration=v end})
 
+MainTab:CreateSection("Out-of-Bounds Recovery")
+MainTab:CreateToggle({Name="Enable OOB Recovery", CurrentValue=true, Flag="OOBRecover",
+    Callback=function(v) STATE.oobRecovery=v end})
+
+MainTab:CreateSection("Anti-Flank / Protection")
+MainTab:CreateToggle({Name="Behind Threat Detection", CurrentValue=true, Flag="BehindThreat",
+    Callback=function(v) STATE.behindThreatRange = v and 15 or 0 end})
+MainTab:CreateSlider({Name="Behind Threat Range", Range={5,30}, Increment=1, Suffix=" studs",
+    CurrentValue=15, Flag="BehindRange", Callback=function(v) STATE.behindThreatRange=v end})
+MainTab:CreateSlider({Name="Threat Override Cooldown", Range={0.1,2}, Increment={0.05}, Suffix=" s",
+    CurrentValue=0.4, Flag="ThreatCD", Callback=function(v) STATE.threatOverrideCooldown=v end})
+MainTab:CreateSlider({Name="Active Shoot Override Block", Range={0,3}, Increment={0.1}, Suffix=" s",
+    CurrentValue=1.2, Flag="ShootBlock",
+    Callback=function(v) STATE.activeShootOverrideBlock=v end})
+MainTab:CreateToggle({Name="Death Streak Protection", CurrentValue=true, Flag="DeathProtect",
+    Callback=function(v) STATE.protectiveModeEnabled=v end})
+MainTab:CreateSlider({Name="Death Streak Threshold", Range={2,6}, Increment=1,
+    CurrentValue=3, Flag="DeathThreshold",
+    Callback=function(v) STATE.deathStreakThreshold=v end})
+MainTab:CreateSlider({Name="Protection Duration", Range={2,15}, Increment=1, Suffix=" s",
+    CurrentValue=5, Flag="ProtectDur", Callback=function(v) STATE.protectiveDuration=v end})
+MainTab:CreateSlider({Name="Respawn Grace Time", Range={0,5}, Increment=0.5, Suffix=" s",
+    CurrentValue=2, Flag="GraceTime", Callback=function(v) STATE.respawnGraceTime=v end})
+
+MainTab:CreateSection("Retreat")
+MainTab:CreateSlider({Name="Retreat HP Threshold", Range={0,0.6}, Increment=0.05,
+    CurrentValue=0.3, Flag="RetreatHP", Callback=function(v) STATE.retreatHP=v end})
+
+MainTab:CreateSection("Camera")
+MainTab:CreateToggle({Name="Always Scope (ADS)", CurrentValue=false, Flag="AlwaysScope",
+    Callback=function(v) STATE.alwaysScope=v end})
+MainTab:CreateToggle({Name="Third Person Camera", CurrentValue=false, Flag="ThirdPerson",
+    Callback=function(v) STATE.thirdPerson=v; pcall(applyCameraMode) end})
+
+MainTab:CreateSection("Auto Respawn")
+MainTab:CreateToggle({Name="Auto Respawn", CurrentValue=true, Flag="AutoRespawn",
+    Callback=function(v) STATE.autoRespawn=v end})
+
+MainTab:CreateSection("Smart Orb Collection")
+MainTab:CreateToggle({Name="Auto Collect Heal Orbs", CurrentValue=true, Flag="AutoHeal",
+    Callback=function(v) STATE.autoCollectHeal=v end})
+MainTab:CreateToggle({Name="Auto Collect Ammo Orbs", CurrentValue=true, Flag="AutoAmmo",
+    Callback=function(v) STATE.autoCollectAmmo=v end})
+MainTab:CreateSlider({Name="Heal Pickup Threshold", Range={0.1,1.0}, Increment=0.05,
+    CurrentValue=0.75, Flag="HealThreshold",
+    Callback=function(v) STATE.healPickupThreshold=v end})
+
+MainTab:CreateSection("Combat")
+MainTab:CreateToggle({Name="Auto Shoot", CurrentValue=true, Flag="AutoShoot",
+    Callback=function(v) STATE.autoShoot=v end})
+MainTab:CreateToggle({Name="Auto Strafe / Walk", CurrentValue=true, Flag="AutoStrafe",
+    Callback=function(v) STATE.autoStrafe=v end})
+MainTab:CreateToggle({Name="Auto Reload", CurrentValue=true, Flag="AutoReload",
+    Callback=function(v) STATE.autoReload=v end})
+
+MainTab:CreateSection("Fire Gate")
+MainTab:CreateToggle({Name="Strict Fire Gate", CurrentValue=true, Flag="StrictGate",
+    Callback=function(v) STATE.strictFireGate=v end})
+MainTab:CreateSlider({Name="Crosshair Tolerance", Range={0,6}, Increment={0.1}, Suffix=" studs",
+    CurrentValue=1.2, Flag="CrosshairTol",
+    Callback=function(v) STATE.crosshairTol=v end})
+MainTab:CreateSlider({Name="Fire Hysteresis", Range={0,1}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.25, Flag="FireHyst",
+    Callback=function(v) STATE.fireHysteresis=v end})
+
+MainTab:CreateSection("Movement")
+MainTab:CreateToggle({Name="Auto Sprint", CurrentValue=true, Flag="AutoSprint",
+    Callback=function(v) STATE.autoSprint=v end})
+MainTab:CreateToggle({Name="Auto Slide", CurrentValue=true, Flag="AutoSlide",
+    Callback=function(v) STATE.autoSlide=v end})
+MainTab:CreateToggle({Name="Auto Jump", CurrentValue=true, Flag="AutoJump",
+    Callback=function(v) STATE.autoJump=v end})
+MainTab:CreateToggle({Name="Stuck Jump", CurrentValue=true, Flag="StuckJump",
+    Callback=function(v) STATE.stuckJump=v end})
+MainTab:CreateToggle({Name="Stuck Angle Reroll", CurrentValue=true, Flag="StuckReroll",
+    Callback=function(v) STATE.stuckAngleReroll=v end})
+MainTab:CreateToggle({Name="Bunny Hop", CurrentValue=true, Flag="AutoBhop",
+    Callback=function(v) STATE.autoBhop=v end})
+MainTab:CreateToggle({Name="Slide Strafe", CurrentValue=true, Flag="AutoSlideStrafe",
+    Callback=function(v) STATE.autoSlideStrafe=v end})
+MainTab:CreateToggle({Name="Jump Peek", CurrentValue=true, Flag="AutoJumpPeek",
+    Callback=function(v) STATE.autoJumpPeek=v end})
+MainTab:CreateToggle({Name="Natural Pauses", CurrentValue=false, Flag="NaturalPause",
+    Callback=function(v) STATE.naturalPause=v end})
+MainTab:CreateToggle({Name="Variable Speed", CurrentValue=false, Flag="VariableSpeed",
+    Callback=function(v) STATE.variableSpeed=v end})
+MainTab:CreateSlider({Name="Move Transition Speed", Range={1,40}, Increment={1},
+    CurrentValue=5, Flag="MoveTransition",
+    Callback=function(v) STATE.moveTransition=v end})
+MainTab:CreateSlider({Name="Strafe Flip Min", Range={1,10}, Increment=0.5, Suffix=" s",
+    CurrentValue=4, Flag="StrafeFlipMin",
+    Callback=function(v) STATE.strafeFlipMin=v end})
+MainTab:CreateSlider({Name="Strafe Flip Max", Range={1,15}, Increment=0.5, Suffix=" s",
+    CurrentValue=7, Flag="StrafeFlipMax",
+    Callback=function(v) STATE.strafeFlipMax=v end})
+
+MainTab:CreateSection("Camera Follow")
+MainTab:CreateToggle({Name="Follow Movement Direction", CurrentValue=true, Flag="FollowMove",
+    Callback=function(v) STATE.followMovement=v end})
+MainTab:CreateToggle({Name="Level Pitch While Moving", CurrentValue=true, Flag="LevelPitch",
+    Callback=function(v) STATE.levelPitch=v end})
+MainTab:CreateSlider({Name="Move Cam Speed", Range={1,15}, Increment=0.5,
+    CurrentValue=3.0, Flag="MoveCamSpeed", Callback=function(v) STATE.moveCamSpeed=v end})
+MainTab:CreateSlider({Name="Move Cam Velocity", Range={0.5,10}, Increment=0.1, Suffix=" rad/s",
+    CurrentValue=2.0, Flag="MoveCamVel", Callback=function(v) STATE.moveCamVel=v end})
+MainTab:CreateSlider({Name="Camera Wall Probe", Range={0,10}, Increment=0.5, Suffix=" studs",
+    CurrentValue=4.0, Flag="CamWallProbe", Callback=function(v) STATE.cameraWallProbe=v end})
+
+MainTab:CreateSection("Wall Avoidance")
+MainTab:CreateToggle({Name="Enable Wall Avoidance", CurrentValue=true, Flag="WallAvoid",
+    Callback=function(v) STATE.wallAvoid=v end})
+MainTab:CreateSlider({Name="Wall Probe Distance", Range={2,12}, Increment=0.5, Suffix=" studs",
+    CurrentValue=5.5, Flag="WallProbe", Callback=function(v) STATE.wallProbeDist=v end})
+
+MainTab:CreateSection("Targeting")
+MainTab:CreateDropdown({Name="Target Priority", Options={"nearest","lowest_hp","most_threat"},
+    CurrentOption="nearest", Flag="TargetMode", Callback=function(o) STATE.targetMode=o end})
+MainTab:CreateSlider({Name="Combat FOV", Range={50,800}, Increment=10, Suffix=" studs",
+    CurrentValue=500, Flag="FOV", Callback=function(v) STATE.fovRadius=v end})
+MainTab:CreateSlider({Name="Focus Lost Time", Range={2,20}, Increment=0.5, Suffix=" s",
+    CurrentValue=8.0, Flag="FocusLost", Callback=function(v) STATE.focusLostTime=v end})
+MainTab:CreateSlider({Name="Drop Invisible Focus After", Range={0.5,10}, Increment=0.5, Suffix=" s",
+    CurrentValue=3.0, Flag="FocusDropInvis",
+    Callback=function(v) STATE.focusDropInvis=v end})
+MainTab:CreateSlider({Name="Combat Aim Drop", Range={0.1,2}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.35, Flag="CombatDrop",
+    Callback=function(v) STATE.combatDropInvis=v end})
+MainTab:CreateSlider({Name="Blacklist Duration", Range={1,15}, Increment=0.5, Suffix=" s",
+    CurrentValue=4.0, Flag="BlacklistDur",
+    Callback=function(v) STATE.blacklistDuration=v end})
+MainTab:CreateSlider({Name="Scan Interval", Range={0.05,1.5}, Increment=0.05, Suffix=" s",
+    CurrentValue=0.35, Flag="ScanInterval", Callback=function(v) STATE.scanInterval=v end})
+MainTab:CreateSlider({Name="Seek Range", Range={100,3000}, Increment=50, Suffix=" studs",
+    CurrentValue=1500, Flag="SeekRange", Callback=function(v) STATE.seekRange=v end})
+MainTab:CreateSlider({Name="Chase Factor", Range={0.3,1.5}, Increment=0.1,
+    CurrentValue=1.0, Flag="ChaseFactor", Callback=function(v) STATE.chaseFactor=v end})
+MainTab:CreateSlider({Name="Chase Range", Range={0.3,1.0}, Increment=0.05,
+    CurrentValue=0.85, Flag="ChaseRange", Callback=function(v) STATE.chaseRange=v end})
+
+-- LOADOUT TAB
+local LoadTab = Window:CreateTab("Loadout", 4483362458)
+LoadTab:CreateSection("Auto Loadout")
+LoadTab:CreateToggle({Name="Enable Auto Loadout", CurrentValue=true, Flag="AutoLoadout",
+    Callback=function(v) STATE.autoLoadout=v end})
+LoadTab:CreateInput({Name="Primary (Slot 1)", PlaceholderText="Assault Rifle",
+    CurrentValue=STATE.loadout[1], Flag="Slot1",
+    Callback=function(t) STATE.loadout[1]=t; lastLoadoutApply=0 end})
+LoadTab:CreateInput({Name="Secondary (Slot 2)", PlaceholderText="Spray",
+    CurrentValue=STATE.loadout[2], Flag="Slot2",
+    Callback=function(t) STATE.loadout[2]=t; lastLoadoutApply=0 end})
+LoadTab:CreateInput({Name="Melee (Slot 3)", PlaceholderText="Spear",
+    CurrentValue=STATE.loadout[3], Flag="Slot3",
+    Callback=function(t) STATE.loadout[3]=t; lastLoadoutApply=0 end})
+LoadTab:CreateInput({Name="Throwable (Slot 4)", PlaceholderText="Grenade",
+    CurrentValue=STATE.loadout[4], Flag="Slot4",
+    Callback=function(t) STATE.loadout[4]=t; lastLoadoutApply=0 end})
+LoadTab:CreateButton({Name="Force Apply Loadout Now",
+    Callback=function() lastLoadoutApply=0; applyLoadout() end})
+
+-- STATUS TAB
 local StatusTab = Window:CreateTab("Status", 4483362458)
+StatusTab:CreateSection("Live Status")
 local statusLabel = StatusTab:CreateParagraph({Title="Bot Status", Content="Idle — Enable Auto-Kill to start"})
 
-local statusTask = task.spawn(function()
+task.spawn(function()
     while true do
         task.wait(0.25)
         if STATE.enabled then
+            local objCount = -1
+            if FighterController and type(FighterController.Objects) == "table" then
+                objCount = 0
+                for _ in pairs(FighterController.Objects) do objCount = objCount + 1 end
+            end
             local gateTotal = fireGateHits + fireGateMisses
-            local gatePct = gateTotal > 0 and (fireGateHits / gateTotal * 100) or 0
+            local gateHitPct = gateTotal > 0 and (fireGateHits / gateTotal * 100) or 0
+            local protectionBadge = STATE.status.protective and " [PROTECTIVE]" or ""
+            local graceBadge = STATE.status.grace > 0 and string.format(" [GRACE %.1fs]", STATE.status.grace) or ""
+            local oobBadge = STATE.status.oob and " [OOB]" or ""
+            local dodgeBadge = (tick() < dodgeUntil) and " [DODGE]" or ""
+            local mapBadge = STATE.status.mapReady
+                and string.format(" %dc(%d%%)", STATE.status.mapCells, STATE.status.mapPct)
+                or " scanning..."
             statusLabel:Set({
                 Title = "Bot Active",
                 Content = string.format(
-                    "Focus: %s (%.1f st) | Sense: %s | Cross: %s\nAim: %s | Scope: %s | Ping: %dms\nMove: %s | Cam: %s | Path: %s\nWeapon: %s | Shots: %d | Kills: %d | FireGate: %.0f%%",
-                    STATE.status.focus, STATE.status.dist, STATE.status.sense, STATE.status.cross,
+                    "Focus: %s (%.1f st) | Cross: %s | Threat: %s\nAim: %s | Scope: %s | Ping: %dms\nMap:%s | Path: %s\nWeaponMode: %s | Lock: %s | Switches: %d\nMove: %s%s%s | Sprint: %s | Cam: %s\nOrb: %s (%s)\nMode: %s%s | Shots: %d | Kills: %d\nDeaths (20s): %d%s%s%s\nFocusSwitches: %d | Orbs: %d | Respawns: %d | OOB: %d | Dodges: %d\nPathComputes: %d | Found: %d\nFireGate: %d hit / %d miss (%.0f%%)\nScans: %d | Hits: %d | Fighters: %s",
+                    STATE.status.focus, STATE.status.dist, STATE.status.cross, STATE.status.threat,
                     STATE.status.aim, STATE.status.scope, STATE.status.ping,
-                    STATE.status.move, STATE.status.cam, STATE.status.path,
-                    STATE.weaponMode, STATE.status.shots, STATE.status.kills, gatePct
+                    mapBadge, STATE.status.path,
+                    STATE.weaponMode, STATE.status.weaponLock, weaponSwitches,
+                    STATE.status.move, oobBadge, dodgeBadge, tostring(STATE.status.sprint), STATE.status.cam,
+                    currentOrb and "yes" or "no", STATE.status.orbReason,
+                    STATE.status.mode, STATE.status.reloading and " [RELOADING]" or "",
+                    STATE.status.shots, STATE.status.kills,
+                    STATE.status.deaths, protectionBadge, graceBadge, oobBadge,
+                    focusSwitches, orbCollected, respawnAttempts, oobEvents, dodgeCount,
+                    pathComputes, pathFoundCount,
+                    fireGateHits, fireGateMisses, gateHitPct,
+                    scanCount, scanHits, tostring(objCount)
                 )
             })
         else
@@ -1865,20 +2296,211 @@ local statusTask = task.spawn(function()
     end
 end)
 
+StatusTab:CreateButton({Name="Reset Counters", Callback=function()
+    killCounter=0; shotCounter=0; scanCount=0; scanHits=0
+    wallBlockedCount=0; stuckCount=0; focusSwitches=0
+    slideAttempts=0; slideSuccess=0; jumpAttempts=0
+    respawnAttempts=0; camWallBlocked=0; bhopCount=0; orbCollected=0
+    fireGateHits=0; fireGateMisses=0; oobEvents=0; weaponSwitches=0
+    pathComputes=0; pathFoundCount=0; dodgeCount=0
+    deathTimestamps = {}; protectiveModeUntil = 0; respawnGraceUntil = 0
+end})
+
+-- SETTINGS TAB
 local SettingsTab = Window:CreateTab("Settings", 4483362458)
+SettingsTab:CreateSection("Map Scan Diagnostics")
+SettingsTab:CreateButton({Name="Test Map Scan (synchronous)",
+    Info="Runs full scan right now, prints cells found",
+    Callback=function()
+        local _, root = getHumanoid()
+        if not root then return end
+        map.lastScanAt = 0
+        map.centerX = root.Position.X
+        map.centerY = root.Position.Y
+        map.centerZ = root.Position.Z
+        map.size = STATE.mapSize
+        map.cellSize = STATE.mapCellSize
+        map.half = math.floor(map.size / 2)
+        pcall(setupMapFilter)
+        for gx = -map.half, map.half do map.cells[gx] = {} end
+        local walkable = 0
+        local total = 0
+        local okCount = 0
+        local errCount = 0
+        for gx = -map.half, map.half do
+            for gz = -map.half, map.half do
+                local wx = map.centerX + gx * map.cellSize
+                local wz = map.centerZ + gz * map.cellSize
+                local ok, w = pcall(isCellWalkable, Vector3.new(wx, map.centerY, wz))
+                if ok then
+                    okCount = okCount + 1
+                    map.cells[gx][gz] = w
+                    if w then walkable = walkable + 1 end
+                else
+                    errCount = errCount + 1
+                    map.cells[gx][gz] = false
+                end
+                total = total + 1
+            end
+        end
+        map.scanComplete = true
+        map.lastScanAt = tick()
+        local pct = total > 0 and math.floor(walkable / total * 100) or 0
+        print(string.format("[MapScan] %d/%d walkable (%d%%) [%dx%d grid, cellSize=%.1f, radius=%.0f studs] ok=%d err=%d",
+            walkable, total, pct, map.size, map.size, map.cellSize, map.half * map.cellSize, okCount, errCount))
+        Rayfield:Notify({Title="Map Scan",
+            Content=string.format("%d/%d walkable (%d%%) err=%d", walkable, total, pct, errCount)})
+    end})
+SettingsTab:CreateButton({Name="Test Path to Nearest Enemy", Callback=function()
+    local _, root = getHumanoid()
+    if not root then return end
+    if not map.scanComplete then
+        Rayfield:Notify({Title="Path Test", Content="Map not scanned — try Test Map Scan"})
+        return
+    end
+    if not moveTarget then
+        Rayfield:Notify({Title="Path Test", Content="No move target"})
+        return
+    end
+    local path = findPath(root.Position, moveTarget.root.Position)
+    if path then
+        print(string.format("[PathTest] %d waypoints, first %.1f studs away", #path, (path[1] - root.Position).Magnitude))
+        Rayfield:Notify({Title="Path Test", Content=string.format("Found %d waypoints", #path)})
+    else
+        print("[PathTest] No path found")
+        Rayfield:Notify({Title="Path Test", Content="No path found"})
+    end
+end})
+SettingsTab:CreateButton({Name="Force Map Rescan", Callback=function()
+    map.scanComplete = false
+    map.lastScanAt = 0
+    Rayfield:Notify({Title="Map", Content="Rescan queued"})
+end})
+
+SettingsTab:CreateSection("Aim Diagnostics")
+SettingsTab:CreateButton({Name="Test Head Part", Callback=function()
+    if not focusedTarget then
+        Rayfield:Notify({Title="Head Test", Content="No focused target"})
+        return
+    end
+    local hp = focusedTarget.headPart or getHeadPart(focusedTarget.model)
+    if hp then
+        print(string.format("[HeadTest] Head part found: %s at %s", tostring(hp), tostring(hp.Position)))
+        Rayfield:Notify({Title="Head Test", Content="Head part found ✓"})
+    else
+        print("[HeadTest] No head part in model")
+        Rayfield:Notify({Title="Head Test", Content="No head part"})
+    end
+end})
+SettingsTab:CreateButton({Name="Print Aim Debug", Callback=function()
+    if not focusedTarget then
+        Rayfield:Notify({Title="Aim Debug", Content="No focused target"})
+        return
+    end
+    local ft = focusedTarget
+    local camPos = workspace.CurrentCamera.CFrame.Position
+    print(string.format("[AimDebug] focus=%s dist=%.1f aimH=%s useHead=%s visible=%s",
+        fighterPlayerName(ft.fighter), ft.dist or 0,
+        tostring(ft.aimHeight), tostring(ft.useHeadAim), tostring(ft.visible)))
+    print(string.format("[AimDebug] rootPos=%s", tostring(ft.root.Position)))
+    if ft.headPart then print(string.format("[AimDebug] headPos=%s", tostring(ft.headPart.Position))) end
+    print(string.format("[AimDebug] smoothVel=%s mag=%.2f",
+        tostring(ft.smoothVel), ft.smoothVel and ft.smoothVel.Magnitude or 0))
+    if ft.smoothRawPos and ft.headPart then
+        local diff = (ft.smoothRawPos - ft.headPart.Position).Magnitude
+        print(string.format("[AimDebug] smoothRawPos vs head = %.2f studs", diff))
+    end
+    local rot = CameraController.Rotation
+    print(string.format("[AimDebug] cam pitch=%.1f° yaw=%.1f°", math.deg(rot.X), math.deg(rot.Y)))
+end})
+
+SettingsTab:CreateSection("Weapon Diagnostics")
+SettingsTab:CreateButton({Name="Print Current Weapon State", Callback=function()
+    local f = Mechanics.LocalFighter
+    if not f then print("[Weapon] No fighter"); return end
+    local item = f.EquippedItem
+    local slot = getSlotIndex(f, item)
+    print(string.format("[Weapon] mode=%s, slot=%s, item=%s, locked=%s, wantHead=%s",
+        STATE.weaponMode, tostring(slot), item and item.Name or "nil",
+        tostring(weaponLockedSlot), tostring(wantsHeadAim(item))))
+    if f.Items then
+        for i = 1, 4 do
+            local it = f.Items[i]
+            if it then print(string.format("[Weapon] Slot %d: %s (ammo=%s)", i, it.Name, tostring(getAmmo(it)))) end
+        end
+    end
+end})
+SettingsTab:CreateButton({Name="Force Unlock Weapon Mode", Callback=function()
+    weaponLockedSlot = nil; weaponLockedUntil = 0
+    Rayfield:Notify({Title="Weapon Unlock", Content="Lock cleared"})
+end})
+
+SettingsTab:CreateSection("General Diagnostics")
+SettingsTab:CreateButton({Name="Test OOB Detection", Callback=function()
+    local oob = isOutOfBounds(tick())
+    Rayfield:Notify({Title="OOB Check", Content=oob and "OOB DETECTED ✓" or "Not in OOB"})
+end})
+SettingsTab:CreateButton({Name="Test Sniper Scope", Callback=function()
+    Rayfield:Notify({Title="Sniper State",
+        Content=string.format("state=%s cooldown=%.2fs", sniperState, math.max(0, sniperCooldownUntil - tick()))})
+end})
+SettingsTab:CreateButton({Name="Force Scope Reset", Callback=function()
+    sniperState = "idle"; sniperCooldownUntil = 0; setAiming(false)
+    Rayfield:Notify({Title="Sniper Reset", Content="State cleared"})
+end})
+SettingsTab:CreateButton({Name="Force Clear Death Streak", Callback=function()
+    deathTimestamps = {}; protectiveModeUntil = 0
+    Rayfield:Notify({Title="Protection", Content="Death streak cleared"})
+end})
+SettingsTab:CreateButton({Name="Print Fighters Debug", Callback=function()
+    if not FighterController or type(FighterController.Objects) ~= "table" then
+        print("[Fighters] No fighter objects"); return
+    end
+    local count = 0
+    for _, f in pairs(FighterController.Objects) do
+        count = count + 1
+        local root = rootPart(f)
+        local dist = root and (root.Position - workspace.CurrentCamera.CFrame.Position).Magnitude or 0
+        local ok, hp = pcall(f.GetHealth, f)
+        local headPart = f.Entity and f.Entity.Model and getHeadPart(f.Entity.Model)
+        print(string.format("[Fighter %d] name=%s dist=%.1f hp=%s alive=%s local=%s headPart=%s",
+            count, fighterPlayerName(f), dist, tostring(hp),
+            tostring(f:IsAlive()), tostring(f.IsLocalPlayer),
+            headPart and tostring(headPart) or "NIL"))
+    end
+    print("[Fighters] Total: " .. count)
+end})
+SettingsTab:CreateButton({Name="Test Slide Now", Callback=function()
+    local ok = trySlide()
+    Rayfield:Notify({Title="Slide Test", Content=ok and "Slide ✓" or "Slide failed"})
+end})
+SettingsTab:CreateButton({Name="Test Jump Now", Callback=function()
+    local ok = tryJump()
+    Rayfield:Notify({Title="Jump Test", Content=ok and "Jump ✓" or "Jump failed"})
+end})
+
+SettingsTab:CreateSection("Cleanup")
 SettingsTab:CreateButton({Name="Force Stop", Callback=function()
-    STATE.enabled = false
-    if ownsKeys then giveBackKeys(); ownsKeys = false end
+    STATE.enabled=false
+    if ownsKeys then giveBackKeys(); ownsKeys=false end
     stopFiring(); setAiming(false); setSprint(false)
+    focusedTarget, moveTarget, currentOrb = nil, nil, nil
+    lastMoveDir=nil; smoothMoveDir=nil; camFollowDir=nil
+    sniperState="idle"; resetAimVel()
+    wasReady=false; weaponLockedSlot=nil; weaponLockedUntil=0; currentPath = nil
 end})
 SettingsTab:CreateButton({Name="Unload Script", Callback=function()
-    STATE.enabled = false
-    if ownsKeys then giveBackKeys(); ownsKeys = false end
+    STATE.enabled=false
+    if ownsKeys then giveBackKeys(); ownsKeys=false end
     stopFiring(); setAiming(false); setSprint(false)
+    focusedTarget, moveTarget, currentOrb = nil, nil, nil
+    lastMoveDir=nil; smoothMoveDir=nil; camFollowDir=nil
+    sniperState="idle"; resetAimVel()
+    wasReady=false
     if conn then conn:Disconnect() end
-    pcall(task.cancel, loadoutTask)
-    pcall(task.cancel, killTask)
-    pcall(task.cancel, orbTask)
-    pcall(task.cancel, statusTask)
     Rayfield:Destroy()
 end})
+
+Rayfield:Notify({Title="Rivals FFA Auto-Kill v20.1",
+    Content="Full weapon table + anti-teleport + damage dodge + all bug fixes.",
+    Duration=5, Image=4483362458})
